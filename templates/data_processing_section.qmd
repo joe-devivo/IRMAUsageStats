@@ -1,0 +1,68 @@
+## $section_number. $title
+
+```{python}
+#| label: $label
+
+filename = '$filename'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```

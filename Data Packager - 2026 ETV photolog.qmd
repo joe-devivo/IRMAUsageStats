@@ -1,0 +1,681 @@
+---
+title: "2026 ETV Data Packager - Geodata"
+format: html
+editor: visual
+engine: knitr
+---
+
+# **Data Processing & Packaging Template**
+
+# 1. Environment Setup
+
+## 1.1. Python Environment
+
+```{python}
+#| label: 1-1-python-environment-setup
+# standard packages that tend to be needed. Delete any that aren't or add more as appropriate.
+import pandas as pd
+import os
+from ydata_profiling import ProfileReport
+from datetime import date
+import shutil
+import glob
+from pathlib import Path
+
+# specific for taxonomy
+from urllib.request import urlretrieve
+import zipfile
+import sqlite3
+
+# import data cleansing & qc scripts
+import datacleansing
+import qckit
+import utils
+
+# Set pandas display options3
+pd.set_option('display.max_rows', 100)  # Maximum rows to display
+pd.set_option('display.max_columns', 20)  # Maximum columns to display
+pd.set_option('display.float_format', '{:.2f}'.format)  # Format for floats
+pd.set_option('display.colheader_justify', 'center')  # Align column headers 
+
+```
+
+## 1.2. R Environment
+
+```{r}
+#| label: 1-2-R-environment-setup
+#| include: false
+
+library(pak)
+library(lubridate)
+library(svDialogs)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(openxlsx)
+library(EMLassemblyline)
+library(readr)
+library(reticulate)
+library(arrow)
+library(tidyxl)
+
+# Locate project_metadata.csv. Uses the Python `project` dict when the Python
+# chunks ran through reticulate (e.g. when rendering); otherwise (e.g. running
+# chunks interactively with a separate Python session) finds the file on disk.
+get_project_metadata_path <- function() {
+  if (reticulate::py_available() && reticulate::py_has_attr(reticulate::py, "project")) {
+    return(reticulate::py$project$project_metadata_path)
+  }
+  paths <- Sys.glob("data/*/0_project/project_metadata.csv")
+  if (length(paths) == 0) stop("project_metadata.csv not found; run section 2 first.")
+  if (length(paths) > 1) {
+    paths <- paths[order(file.mtime(paths), decreasing = TRUE)]
+    warning("Multiple project_metadata.csv files found; using most recent: ", paths[1])
+  }
+  paths[1]
+}
+```
+
+# 2. Project Information
+
+Edit the following as appropriate. Trying to keep all the user-provided information about the project in one place.
+
+```{python}
+#| label: 2-1-project-information
+#| include: false
+
+qmd_file = 'Data Packager - 2026 ETV photolog.qmd' # this file's name; update it if you rename the file
+project_title = 'National Park Service Visual Resource Inventories'
+data_package_title = 'Photo log data from the NPS Enjoy the View program, May 2014 through September 2026'
+data_package_file_prefix = "2026_ETV_visual_resource_inventory_photolog"
+project_reference_code = '2316923' # leave as '' if you will be creating it later
+script_reference_code = '' # leave as '' if you will be creating it later
+producing_units = ['ARD']
+cui_code = 'FEDCON' # choose from PUBLIC, FED ONLY, FEDCON, DL ONLY, NOCON
+int_rights = 'restricted' # choose from "restricted", "public" or "CC0" (zero)
+language = 'English'
+data_type = 'ongoing' # Can be "ongoing" or "complete"
+
+# Temporal coverage (optional)
+data_package_start_date = '2014-05-20' # leave as '' if you will be pulling this from a data field
+data_package_end_date = '2026-09-30' # leave as '' if you will be pulling this from a data field
+
+# Fields used to build the metadata (section 6). Use [] or '' when the data package has none.
+park_unit_fields  = ['unitCode']        # park unit codes: content units, and park names filled in as their definitions
+state_code_fields = ['']       # two-letter state codes: state names filled in as their definitions
+start_date_fields = ['']                  # earliest date sets the start date (if data_package_start_date is '')
+end_date_fields   = ['']  # latest date sets the end date (if data_package_end_date is '')
+
+# Taxonomic coverage: data files with scientific names, and the field holding them ([] = none)
+taxonomy_tables = ['']
+taxonomy_field  = ''
+
+# Geographic coverage: data file with point coordinates ('' = none), and its fields
+geography_table  = ''
+geography_fields = {}
+
+# Data files. file_name is the source file in 1_source (.parquet or .csv); the analysis-ready table is
+# always written as <stem>.csv. One processing section is added to section 4 for each file stem that
+# doesn't already have one (so 'Sites.csv' is covered by a section that reads 'Sites.parquet').
+data_files = [
+    {'file_name': 'Photo_Log.csv',    'data_name': 'Photo Log Data', 'data_description': 'Digital Photo Metadata from Visual Resource Inventories'},
+]
+
+# Abstract (optional). It's set last so it can use the settings above, e.g.
+#   abstract = f'''... from {data_package_start_date} through {data_package_end_date}.'''
+# When set, it is used as the metadata abstract (section 6.4) in place of the abstract sheet in the
+# metadata workbook. Leave it as '' to use the workbook's abstract instead.
+abstract = '''
+This data package contains photographic data collected during visual resources inventories conducted at National Park Service (NPS) units as part of the NPS Enjoy the View program. The program collects geospatially referenced photographs to document existing visual conditions, support visual resource management, and provide a visual record of viewpoints and surrounding landscapes.
+
+The photo data package includes logs and metadata associated with digital images collected during visual resource inventories conducted between ", data_package_start_date, " and ", data_package_end_date, ", using standardized field methods. The data describe photographic attributes such as photo attribution, sequencing, panorama and stitching information, and other image-specific notes, and are intended to be used in conjunction with related geographic location data and view-level inventory datasets available to internal NPS staff.
+
+Data from the Enjoy the View program support park planning, resource condition assessments, and visual resource management. The package is updated periodically and may not include the most recent inventory results. For general background on the visual resources inventory, visit the NPS Inventory & Mapping - Scenic Views web page at https://www.nps.gov/subjects/scenicviews/inventory-and-mapping.htm.
+'''
+
+###################### Do not edit below ###############
+
+# Create directory structure, copy the QC ruleset template to 0_project/QCRuleset.xlsx (if not already there), and write project metadata; exposes the directory variables, project_metadata, and results_store
+project = utils.general_utilities.write_project_metadata(project_title, data_package_title, data_package_file_prefix, project_reference_code, producing_units, cui_code, int_rights, language, data_type, data_package_start_date, data_package_end_date, script_reference_code,
+                                                         taxonomy_tables=taxonomy_tables, taxonomy_field=taxonomy_field,
+                                                         geography_table=geography_table, geography_fields=geography_fields,
+                                                         abstract=abstract)
+globals().update(project)
+
+# Add a section 4 data processing section for any new data files (save this file first; reload it afterwards)
+utils.general_utilities.add_data_processing_sections(qmd_file, data_files, section_prefix="4",
+                                                     source_data_directory=source_data_directory)
+
+#utils.general_utilities.delete_project_directories("DataPackageFilePrefix", include_project=True)
+
+```
+
+# 3. Data Retrieval
+
+Get data from various sources and put them into the "data/{project}/1_source" directory for processing.
+
+Get the NPS units list (park names, states, counties, and park centroids) from the public IRMA Unit web services.
+
+```{python}
+#| label: 3-pull-data-from-external-sources
+#| eval: false
+#| include: false
+
+#### PULLING DATA FROM IRMA (UNITS) ####
+
+# NOTE: IRMA data are only available to NPS users with read access to the relevant databases who are on the network. For the IRMA queries to work, you will need to update your .Renviron file with connection settings (this will only work for internal NPS staff with appropriate permissions). Instructions are at https://github.com/joe-devivo/scratchpad/blob/main/Renviron%20settings%20instructions.qmd. 
+
+engine_irma_unit = utils.general_utilities.get_engine("IRMA_UNIT")
+
+SQL_units = """
+SELECT        TOP (100) PERCENT SSRS.NPS_BND_Units_forDisplay_wgs_pt.OBJECTID, dbo.Unit.Code AS parkCode, dbo.Unit.FullName AS parkFullName, CAST(SSRS.NPS_BND_Units_forDisplay_wgs_pt.Shape AS NVARCHAR(200)) 
+                         AS parkCentroid
+FROM            SSRS.NPS_BND_Units_forDisplay_wgs_pt FULL OUTER JOIN
+                         dbo.Unit ON SSRS.NPS_BND_Units_forDisplay_wgs_pt.UNIT_CODE = dbo.Unit.Code
+ORDER BY parkCode
+"""
+
+Units = pd.read_sql(SQL_units, engine_irma_unit)
+
+engine_irma_unit.dispose()
+
+# Write data frames to parquet file
+Units.to_parquet(f'{source_data_directory}/Units.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="UNITS_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date units data were accessed from the NPS IRMA Units database", 
+    directory=project_data_directory
+)
+
+#### IRMA FILEMANAGER #########################################
+
+engine_irma_filemanager = utils.general_utilities.get_engine("IRMA_FILEMANAGER")
+
+SQL_fileStoreEntity = """
+SELECT * FROM dbo.FileStoreEntity
+"""
+
+fileStoreEntity = pd.read_sql(SQL_fileStoreEntity, engine_irma_filemanager)
+
+engine_irma_filemanager.dispose()
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="FileManager_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date File Manager data were accessed from IRMA", 
+    directory=project_data_directory
+)
+
+#### IRMA ETV #########################################
+
+engine_irma_etv = utils.general_utilities.get_engine("IRMA_ETV")
+    
+# Define your SQL queries
+
+SQL_photoRecord = """
+SELECT dbo.PhotoRecord.ID AS photoRecordID, dbo.Unit.Code AS unitCode, dbo.Viewpoint.Name AS viewpointName, dbo.Viewpoint.ID AS viewpointID, dbo.Viewpoint.Num AS viewpointNum, dbo.ViewCone.ID AS viewConeID, 
+                  dbo.[View].ID AS scenicQualityEventID, dbo.[View].ObservationDate AS observationDate, dbo.PhotoRecord.Description AS photoAttribution, dbo.PhotoRecord.Note AS photoNotes, dbo.PhotoRecord.IsPano AS isPanoramic, 
+                  dbo.PhotoRecord.FileManagerID, dbo.PhotoRecord.IsPrimaryPhoto AS isPrimaryPhoto
+FROM     dbo.Unit INNER JOIN
+                  dbo.ViewCone INNER JOIN
+                  dbo.[View] INNER JOIN
+                  dbo.PhotoRecord ON dbo.[View].ID = dbo.PhotoRecord.ViewID ON dbo.ViewCone.ID = dbo.[View].ViewConeID INNER JOIN
+                  dbo.Viewpoint ON dbo.ViewCone.ViewPointID = dbo.Viewpoint.ID ON dbo.Unit.ID = dbo.Viewpoint.UnitID
+WHERE  (dbo.[View].IsDraft = 0);
+"""
+
+SQL_fileManagerId = """
+SELECT * FROM SSRS.FileManagerId;
+"""
+
+# Execute the queries and load the data into a Pandas DataFrames
+Photo_Record = pd.read_sql(SQL_photoRecord, engine_irma_etv)
+File_Manager_Id = pd.read_sql(SQL_fileManagerId, engine_irma_etv)
+
+# Close the connection
+engine_irma_etv.dispose()
+
+# Create photo log. This is for all photos; might want to recast this in a way to do it by park. 
+Photo_Log = pd.merge(Photo_Record,fileStoreEntity,left_on='FileManagerID',right_on='Id')
+Photo_Log = Photo_Log.rename(columns={'FileName':'fileName','SizeBytes':'fileSize_bytes'})
+Photo_Log['photoUrl'] = Photo_Log.apply(lambda row: f"https://irma.nps.gov/ETV/images/{row['photoRecordID']}", axis=1)
+Photo_Log = Photo_Log.drop(columns=['photoRecordID','Id','UserPrincipalName','DateCreated','Comment','SHA1Hash','Lifecycle','FileManagerID','FileTableRef','StoragePath'])
+
+# Write data frames to parquet files
+Photo_Log.to_parquet(f'{source_data_directory}/Photo_Log.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="ETV_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date ETV data were retrieved from the NPS IRMA ETV database", 
+    directory=project_data_directory
+)
+```
+
+# 4. Data Processing
+
+General workflow. One code chunk for each data table, generated from `templates/data_processing_section.qmd` for each entry in `data_files` (chunk 2-1):
+
+0.  Merge (optional). Free-form code to combine the source file with other data assets (e.g., those retrieved in section 3) before any reshaping, cleansing, or QC, using the files' original column names. Describe each merge in `merge_steps` so it appears in the data release report.
+1.  Read and standardize. Read the data file from the source directory (or take the merged table from step 0), then drop duplicate rows and convert column names to camelCase. Each can be switched on or off in `standardize_steps` (False = skip, True = run), e.g. to keep the original column names while still dropping duplicates.
+2.  Dataset-specific reshaping. Free-form code for anything particular to the dataset: reshaping, renaming fields, manual corrections, removing rows.
+3.  Cleansing steps. Switch standard steps on or off (False = skip, True = defaults, {...} = options): fixing data types, splitting WKT point fields into longitude and latitude fields, filling missing values (park name, state, county, park centroid) from the NPS units list, adding taxonomic info, cleaning free-text fields, and creating a data profiling report. The cleansed data are written to the 'data/{project}/2_qcready' folder as a parquet file.
+4.  QC tests. Switch standard tests on or off in the same way. Taxonomic names with no ITIS match can be reviewed on the Taxonomy tab of the project's QCRuleset.xlsx (`taxonomy_corrections`): fill in correctedIdentification and rerun. Data that don't pass data quality objectives are flagged/annotated and summarized, giving the data analyst the information needed to correct data, either through corrections in step 2 or at the source. Rerun the chunk iteratively until the dataset is sufficiently cleaned.
+5.  Post-processing (optional). Free-form code that runs after QC, for things like moving or deleting columns in the final file (e.g. with `datacleansing.dataframe_tidier.move_columns`). Describe each step in `post_processing_steps` so it appears in the data release report. `write_dataset()` then writes the final data to the 'data/{project}/3_analysisready' folder for data packaging.
+
+To add a data table, add it to `data_files` in chunk 2-1 and run that chunk; a new section is added below. Existing sections are never changed.
+
+<!-- BEGIN DATA PROCESSING SECTIONS -->
+
+## 4.1. Photo Log
+
+```{python}
+#| label: 4-1-Photo-Log
+
+filename = 'Photo_Log.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parqut(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = pd.read_parquet(f'{source_data_directory}/{filename}')
+CUI_Sites = pd.read_excel(f'{project_data_directory}/CUI_Viewpoints.xlsx')
+df = pd.merge(df,CUI_Sites,on=['viewpointID'],how='left')
+
+merge_steps = ['Viewpoints at sensitive locations were flagged with fields denoting that the record contains CUI and marked with the appropriate category and category marking.']   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+
+# split date and time fields
+df['observationDate'] = pd.to_datetime(df['observationDate'])
+df['observationTime'] = df['observationDate'].dt.time.astype(str)  # ISO 8601 time format (HH:MM:SS)
+df['observationDate'] = df['observationDate'].dt.date.astype(str)  # ISO 8601 date format (YYYY-MM-DD)
+
+# reorder columns so they make sense
+df = df.loc[:,['unitCode',
+        'viewpointName',
+        'viewpointID',
+        'viewConeID',
+        'viewpointNum',
+        'scenicQualityEventID',
+        'observationDate',
+        'observationTime',
+        'photoAttribution',
+        'photoNotes',
+        'isPanoramic',
+        'isPrimaryPhoto',
+        'fileName',
+        'fileSize_bytes',
+        'photoUrl',
+        'containsCUI',
+         'cuiCategory',
+              'cuiCategoryMarking']]
+
+
+
+additional_steps = ['split the date/time field into separate observationDate and observationTime fields.']
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+<!-- END DATA PROCESSING SECTIONS -->
+
+# 5. A little file management...
+
+```{python}
+#| label: 5-file-management
+#| echo: false
+
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+src_dir = Path(final_data_directory)
+dst_dir = Path(eml_working_directory)
+dst_dir.mkdir(parents=True, exist_ok=True)  # create dest if it doesn't exist
+
+for file in src_dir.iterdir():
+    if file.is_file():
+        shutil.copy2(file, dst_dir / file.name)
+
+# Persist the accumulated QC results (per-dataset flagged/flags_summary plus
+# combined criteria/acceptance_rate/rru) to disk for later retrieval.
+results_store.save(f'{project_data_directory}/results_store.json')
+```
+
+## 5.1. Export the reproducible processing script
+
+Writes a single, self-contained Python script that reproduces the analysis-ready data files from sections 3 and 4 to `data/{project}/5_datapackagefiles/{project}_data_processing.py`, for publishing with the data package. Each section 4 chunk becomes one function in the script, with that chunk's own code (steps 0, 2 and 5) and only the cleansing steps and QC tests switched on in it, along with a copy of the library code those steps use. The data quality rules are embedded, so the script needs neither this repository nor the project's QCRuleset.xlsx. Data profiling, summary data quality reports, and metadata are left out.
+
+The chunk then checks the script by running it on a copy of the source files; its output must match `3_analysisready` exactly. Save this file and run section 4 first, so the analysis-ready files are current.
+
+```{python}
+#| label: 5-1-export-reproducible-script
+#| eval: false
+#| include: false
+
+utils.reproducible_script.export(qmd_file, project)
+```
+
+# 6. Create EML Metadata
+
+Once the analysis-ready data are final, run 6.1 to 6.3 once to build the metadata workbook. Then fill in the workbook and run 6.4 onward, as many times as needed while you finish it. The settings these chunks use are all in section 2.
+
+## 6.1. Create additional data needed for eml metadata generation
+
+1.  Content units: park unit codes in the `park_unit_fields` (section 2) that are in the NPS Units list. Units the IRMA Units service has no geography for are removed automatically, since the metadata can't include them.
+2.  Start and end dates, from the `start_date_fields` and `end_date_fields` (section 2).
+3.  Data file names, names, and descriptions (from `data_files` in section 2).
+
+```{python}
+#| label: 6-1-create-additional-info-for-eml
+
+utils.additional_project_metadata.build_project_metadata(
+    park_unit_fields,
+    start_date_fields,
+    end_date_fields,
+    data_directory=final_data_directory,
+    source_directory=source_data_directory,
+    project_directory=project_data_directory,
+    data_files=data_files,
+)
+```
+
+## 6.2. Create the metadata templates
+
+Creates the EML text templates in the `4_emlworking` directory: core metadata, table attributes, categorical variables, and (if set in section 2) taxonomic and geographic coverage. A table pops up for each data file so you can check the attribute classes ("numeric", "categorical", "character", or "Date").
+
+```{r}
+#| label: 6-2-create-metadata-templates
+#| eval: false
+#| warning: false
+#| include: false
+
+source(file.path("source_code", "00_metadata_settings.R"))
+
+# 01: Creates the core metadata and attribute txt files.
+source(file.path("source_code", "01_attribute_generation.R"))
+
+# 02: Checks the attribute classes. A table pops up for editing for each data file.
+source(file.path("source_code", "02_attribute_check.R"))
+
+# 05: Creates the categorical variable txt files.
+source(file.path("source_code", "05_catvar_generation.R"))
+
+# 06: Creates the geographic coverage txt file (geography_table in section 2).
+if (data_coordinates_table != "") source(file.path("source_code", "06_geospatial_generation.R"))
+
+# 07: Creates the taxonomic coverage txt file (taxonomy_tables in section 2). This
+#     sometimes takes a while; see the script for tips if names aren't resolving.
+if (length(data_taxa_tables) > 0) {
+  source(file.path("source_code", "07_taxonomy_generation.R"))
+  lines <- readLines(file.path(working_folder, "taxonomic_coverage.txt"))
+  writeLines(lines[!grepl("NA$", lines)], file.path(working_folder, "taxonomic_coverage.txt"))
+}
+```
+
+## 6.3. Create the metadata workbook
+
+Builds the metadata workbook from the templates in 6.2 and writes two copies to the project's `0_project` directory:
+
+- `{prefix}_blank.xlsx`: a record of the workbook as generated. Don't edit it; to start over, copy it over `_filled.xlsx`.
+- `{prefix}_filled.xlsx`: the copy to fill in. Later chunks read this file.
+
+The workbook comes with the data names and descriptions from `data_files`, park names as the definitions of park unit codes (`park_unit_fields`), and state names as the definitions of state codes (`state_code_fields`) already filled in. Rerunning this chunk rewrites both files; an existing `_filled.xlsx` is first renamed with a timestamp (e.g. `{prefix}_filled_2026-10-07_1530.xlsx`) so your entries aren't lost.
+
+```{python}
+#| label: 6-3-create-metadata-workbook
+#| eval: false
+#| include: false
+
+utils.update_metadata_workbook.create_metadata_workbook(
+    project,
+    data_files=data_files,
+    park_unit_fields=park_unit_fields,
+    state_code_fields=state_code_fields,
+)
+```
+
+## 6.4. Create Draft Metadata
+
+Creates draft EML metadata from the filled workbook (`{prefix}_filled.xlsx`). Rerun it whenever you change the workbook.
+
+The abstract is the `abstract` set in section 2, if there is one; otherwise it comes from the abstract sheet in the workbook.
+
+```{r}
+#| label: 6-4-create-draft-metadata
+#| eval: false
+#| warning: false
+#| include: false
+
+source(file.path("source_code", "00_metadata_settings.R"))
+
+# Copy the filled metadata workbook into the EML working directory.
+if (!file.exists(filled_metadata_file)) {
+  stop("Metadata workbook not found: ", filled_metadata_file, ". Run 6.3 to create it, then fill it in.")
+}
+file.copy(filled_metadata_file, file.path(working_folder, paste0(metadata_id, ".xlsx")), overwrite = TRUE)
+
+# 09: Workbook to txt files (also reads the data names and descriptions).
+source(file.path("source_code", "09_excel_to_txt.R"))
+
+# 10: Draft EML.
+source(file.path("source_code", "10_Draft_EML_creation.R"))
+```
+
+## 6.5. DataStore Operations
+
+The following will create a draft DataStore records for your data package, data release report, data processing script, and the associated project. Once they exist later code chunks will add dois to the metadata.
+
+```{python}
+#| label: 6-5-set-up-draft-datastore-references
+#| eval: false
+#| include: false
+
+#################
+data_package_title = r.package_title
+script_title = f'{data_package_title}: Data Processing Script'
+drr_title = f'{data_package_title}: Data Release Report' 
+
+utils.datastore.generate_draft_reference(
+    reference_type='Datapackage',
+    title=data_package_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='Script',
+    title=script_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='PublishedReport',
+    title=drr_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='Project',
+    title=project_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+```
+
+## 6.6. Create Final Metadata
+
+Adds the DataStore references and NPS-specific elements to the draft metadata from 6.4 (run 6.4 first, in the same session), validates it, and writes the metadata XML file.
+
+```{r}
+#| label: 6-6-create-final-metadata
+#| eval: false
+#| warning: false
+#| include: false
+
+source(file.path("source_code", "00_metadata_settings.R"))
+
+# Add the DOI of the data package's draft DataStore reference (from 6.5). If you
+# already have a draft reference that you want to upload the data package to
+# (for instance, after peer review), this adds its DOI without creating a new one.
+my_metadata <- EMLeditor::set_doi(my_metadata, project_value("data_package_reference_code"), force = TRUE)
+
+# Link the data package to its DataStore project. Once the metadata are
+# extracted on DataStore, the data package is added to the project. Skipped
+# (with a warning) if the project can't be added, e.g. while it is still restricted.
+my_metadata <- tryCatch(
+  EMLeditor::set_project(my_metadata, project_value("project_reference_code"), force = TRUE),
+  error = function(e) {
+    warning("set_project() skipped; the project was not added to the metadata: ",
+            conditionMessage(e), call. = FALSE)
+    my_metadata
+  })
+
+my_metadata <- EMLeditor::set_drr(
+    my_metadata,
+    project_value("drr_reference_code"),
+    drr_title = project_value("drr_title"),
+    force = TRUE)
+
+my_metadata <- EMLeditor::set_permissions(my_metadata, 'RESTRICTED',2,'ksienya_taylor@nps.gov','Ksienya Taylor')
+  
+print("Adding parks to the metadata. This could take awhile...")
+
+my_metadata <- EMLeditor::set_content_units(my_metadata, park_units)
+
+my_metadata <- EMLeditor::set_producing_units(my_metadata, producing_units)
+
+my_metadata <- EMLeditor::set_language(my_metadata, language)
+
+EML::eml_validate(my_metadata)
+
+EMLassemblyline::issues()
+
+# Write the metadata to the project's root directory; section 7 moves it to the
+# data package directory.
+xml_main <- paste0(metadata_id, "_metadata.xml")
+EML::write_eml(my_metadata, xml_main)
+
+# To run DPchecker's checks, the XML needs to be in the folder with the data
+# files, so copy it there temporarily:
+# xml_working <- file.path(working_folder, xml_main)
+# file.copy(xml_main, xml_working, overwrite = TRUE)
+# DPchecker::run_congruence_checks(directory = working_folder, check_metadata_only = TRUE)
+# DPchecker::run_congruence_checks(directory = working_folder)
+# file.remove(xml_working)
+```
+
+# 7. Stash files
+
+```{python}
+#| label: 7-stash-files
+#| eval: false
+#| include: false
+
+# move metadata file from project root directory to the data package direcotry
+
+metadataFile = r.xml_main
+
+if os.path.exists(metadataFile):
+  os.replace(r.xml_main,f"{dpkg_data_directory}/{r.xml_main}")
+  print(f"Moved: {metadataFile}")
+else:
+    print(f"File not found: {metadataFile}")
+
+# copy data files from working directory to data package directory for upload
+
+source = eml_working_directory
+destination = dpkg_data_directory
+
+files = [os.path.basename(f) for f in glob.glob(os.path.join(source, "*.csv"))]
+
+os.makedirs(destination, exist_ok=True)
+
+for filename in files:
+    src_path = os.path.join(source, filename)
+    dst_path = os.path.join(destination, filename)
+
+    if os.path.exists(src_path):
+        shutil.copy(src_path, dst_path)
+        print(f"Copied: {filename}")
+    else:
+        print(f"Not found, skipping: {filename}")
+```
+
+# 8. Create Data Release Report from the EML metadata and data quality evaluation results
+
+```{python}
+#| label: 8-create-drr
+#| eval: false
+#| include: false
+
+# find the metadata xml file in the upload folder by wildcard, rather
+# than relying on the r.xml_main value being available
+xml_matches = glob.glob(f'{dpkg_data_directory}/*.xml')
+if not xml_matches:
+    raise FileNotFoundError("No .xml file found in data_package_for_uploading")
+xml_main = xml_matches[0]
+
+#Create html version of metadata
+utils.create_drr.run(
+    xml_main,
+    qc_data_directory=project_data_directory,   # holds results_store.json
+    metadata_directory=project_data_directory,  # holds project_metadata.csv
+    output_directory=dpkg_data_directory,
+    filename_prefix=data_package_file_prefix,
+)
+```

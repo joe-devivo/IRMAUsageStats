@@ -1,0 +1,738 @@
+---
+title: "Data Processing & Packaging Template"
+format: html
+editor: visual
+engine: knitr
+---
+
+# **Data Processing & Packaging Template**
+
+# 1. Environment Setup
+
+```{python}
+#| label: environment-setup
+# standard packages that tend to be needed. Delete any that aren't or add more as appropriate.
+import numpy as np
+import pandas as pd
+import warnings
+import requests
+import json
+import os
+import xml.etree.ElementTree as ET  # for parsing XML
+from shapely.wkt import loads
+from shapely.geometry import Polygon
+from ydata_profiling import ProfileReport
+import webbrowser
+from datetime import datetime, date
+from pathlib import Path
+import urllib.parse
+import pyodbc
+import shutil
+from sqlalchemy import create_engine, text
+import fastparquet
+import glob
+
+# specific for taxonomy
+from urllib.request import urlretrieve
+import zipfile
+import sqlite3
+
+# import data cleansing & qc scripts
+import datacleansing
+import qckit
+import utils
+
+# Set pandas display options3
+pd.set_option('display.max_rows', 100)  # Maximum rows to display
+pd.set_option('display.max_columns', 20)  # Maximum columns to display
+pd.set_option('display.float_format', '{:.2f}'.format)  # Format for floats
+pd.set_option('display.colheader_justify', 'center')  # Align column headers
+
+# Set directories
+source_data_directory = "data/1_source"
+if not os.path.exists(source_data_directory):
+    os.makedirs(source_data_directory)
+    
+qc_data_directory = "data/2_qcready"
+if not os.path.exists(qc_data_directory):
+    os.makedirs(qc_data_directory)
+
+final_data_directory = "data/3_analysisready"
+if not os.path.exists(final_data_directory):
+    os.makedirs(final_data_directory)
+
+project_data_directory = "data/4_project"
+if not os.path.exists(project_data_directory):
+    os.makedirs(project_data_directory)
+
+project_metadata_path=f'{project_data_directory}/project_metadata.csv'
+
+# Persistent, growing store for per-dataset QC results (flagged data + flags
+# summary). Each dataset's results.add() call below attaches them under
+# dataset-specific names (e.g. time_series_example_data_flagged), so nothing
+# gets overwritten as you move on to additional datasets in the same session.
+results_store = qckit.results_store.ResultsStore()
+```
+
+# 2. Data Retrieval
+
+Get data from various sources and put them into the "data/1_source" directory for processing. The following are examples.
+
+```{python}
+#| label: pull-data-from-external-sources
+#| eval: false
+#| include: false
+
+#### EXAMPLE OF PULLING DATA FROM IRMA (UNITS) ####
+
+# NOTE: IRMA data are only available to NPS users with read access to the relevant databases who are on the network. For the IRMA queries to work, you will need to update your .Renviron file with connection settings (this will only work for internal NPS staff with appropriate permissions). Instructions are at https://github.com/joe-devivo/scratchpad/blob/main/Renviron%20settings%20instructions.qmd. 
+
+engine_irma_unit = utils.general_utilities.get_engine("IRMA_UNIT")
+
+SQL_units = """
+SELECT TOP (100) PERCENT SSRS.NPS_BND_Units_forDisplay_wgs_pt.OBJECTID, dbo.Unit.Code AS parkCode, CAST(SSRS.NPS_BND_Units_forDisplay_wgs_pt.Shape AS NVARCHAR(200)) AS parkCentroid
+FROM   SSRS.NPS_BND_Units_forDisplay_wgs_pt FULL OUTER JOIN
+             dbo.Unit ON SSRS.NPS_BND_Units_forDisplay_wgs_pt.UNIT_CODE = dbo.Unit.Code
+ORDER BY parkCode;
+"""
+
+units = pd.read_sql(SQL_units, engine_irma_unit)
+
+engine_irma_unit.dispose()
+
+# Write data frames to csv files
+units.to_parquet(f'{source_data_directory}/units.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="unitAccessDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date units data were accessed from the NPS IRMA Units database", 
+    directory=project_data_directory
+)
+
+#### EXAMPLE OF PULLING DATA FROM IRMA (FILEMANAGER) ####
+
+#### EXAMPLE OF PULLING DATA FROM IRMA (TAXONOMY) ####
+
+engine_irma_taxonomy = utils.general_utilities.get_engine("IRMA_TAXONOMY")
+
+SQL_units = """
+SELECT   TOP (100) PERCENT TaxonId, TaxonCode, ExternalCode, CategoryCode, CategoryName, SourceCode, SourceName, ExternalCodeName, ExternalLink, LifecycleState, SciName, SciNameFormatted, SciWAuthority, SciWAuthorityFormatted, Common, Rank, Kingdom, [Order], Family
+FROM     dbo.TaxonGridFields
+WHERE   (Kingdom = N'Animalia');
+"""
+
+taxonomy = pd.read_sql(SQL_units, engine_irma_taxonomy)
+
+engine_irma_unit.dispose()
+
+# Write data frames to csv files
+taxonomy.to_parquet(f'{source_data_directory}/taxonomy.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="taxonomyAccessDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date taxonomy data were accessed from the NPS IRMA Units database", 
+    directory=project_data_directory
+)
+
+#### EXAMPLE OF PULLING DATA PACKAGE FROM DATASTORE RECORD ####
+
+#### EXAMPLE OF PULLING DATASET FROM BLOB STORAGE ####
+
+```
+
+This chunk shouldn't need to be run very often, and odds are you can just use what's in the IRMA taxonomy database; most taxa NPS runs across will be known & taxonomically stable (it's set to *not* run by default). Basically, the chunk downloads the entire ITIS database, and constructs a lookup table that will take a test scientific name "testName", and provide its kindom, taxonomic rank, and (if not currently valid) give the accepted TSN and scientific name. The file is saved as a csv in the data/1_source folder for reuse.
+
+The ITIS database is stored outside of the project so that it can be shared with other projects. It's big so this helps to save overall filespace.
+
+To update the ITIS database change refresh to True.
+
+```{python}
+#| label: Create-TSN-reference-file-from-ITIS
+#| eval: false
+#| include: false
+
+itis_access_date = utils.ITIS_data.refresh_itis_data(
+    refresh=False,  # will still auto-download on first run if ITIS.sqlite is missing
+    source_data_directory=source_data_directory,
+    project_data_directory=project_data_directory
+)
+```
+
+# 3. Data Processing
+
+General workflow. One code chunk for each data table with two sections:
+
+1.  Read data file from source directory and do some shaping, renaming of fields, reformatting of fields to standards, and adding in additional fields as appropriate for the dataset to improve usability and interoperability (CUI, taxonomy, etc.). Data written to the 'data/2_qcready' folder as a parquet file to preserve field type and compress the file size. A data profiling report is also created in this stage.
+2.  QC. Run standard tests appropriate for the data, identify and flag/annotate data that don't pass data quality objectives, and summarize findings. Intent is to provide the data analyst with information needed to correct data, either through data correction scripts, or by correcting data at the source. To be run iteratively until the dataset is sufficiently cleaned. Also write the final data to the 'data/3_analysisready' folder for data packaging.
+
+The following sections can be used as a template for each data table in a data package.
+
+## 3.1. Example Data Table - Time Series Data
+
+The following example assumes that the data table does not contain geographic information.
+
+```{python}
+#| label: 3-1-Time-Series-Example
+
+# parameters for data table go here:
+filename = 'time_series_example_data.csv'
+note_fields = [] # Add any field names with free-form text so that they can be scrubbed.
+
+# read data to dataframe
+df = pd.read_csv(f'{source_data_directory}/{filename}')
+
+###### Data Cleansing & Shaping #########
+# what I'd like here is a wrapper function that lets you provide a list of tuples that are the name the script to run and any parameters to pass along to that script. Folks can comment out scripts they don't want to run. 
+
+# Placeholder: Run the following cleansing strips
+df = datacleansing.data_cleanser.rename_to_camel_case(df) # rename columns
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df) # fix data types
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+cleaner = datacleansing.text_cleaner.TextCleaner(df) # clean up notes fields
+df = cleaner.clean_all({'description': note_fields,})
+
+# Placeholder: Rename columns that didn't get fixed properly
+df = df.rename(columns={"dailyMeanT": "dailyMeanTemperature"})
+df = df.rename(columns={"dailyMedianT": "dailyMedianTemperature"})
+
+# Create data profiling report
+profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+profile.to_file(f"dataprofiling\\{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}.parquet', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}.parquet')
+
+# Run dataset against rules and apply flags and annotations
+evaluator = qckit.test_base_dq_evaluator.DQEvaluator("Ruleset.xlsx")
+results = evaluator.evaluate(df,
+  timeseries=True,
+  source_file = filename, 
+  date_time_col = "date",
+  interval='D')
+
+df = results.df_flagged
+
+# Store this dataset's flagged data + flags summary under dataset-specific
+# names (e.g. results_store.time_series_example_data_flagged), and append
+# this dataset's criteria/acceptance rate/RRU rows onto results_store's
+# combined summary tables (results_store.criteria / .acceptance_rate / .rru).
+results_store.add(Path(filename).stem, results)
+
+# Convert everything to strings and add in NA values
+df = datacleansing.data_cleanser.convert_all_to_string(df)
+
+# Final Quick quality check (no fields should have any missing values at this point)
+qckit.data_quality_checker.data_quality_report(df, filename=f"dataprofiling/{filename}_data_quality_report.txt")
+
+df.to_csv(f'{final_data_directory}/{filename}', index=False)
+
+# Update project metadata file.
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="dataProcessingDate",
+    value=date.today().strftime('%Y-%m-%d'),
+    description="Data processing date",
+    directory=project_data_directory
+)
+```
+
+## 3.2. Example Data Table - Non-Time-Series With Geographic Data
+
+This example includes checks to ensure that sampling locations are within park boundaries.
+
+If one or more lat/long combinations falls outside of the park, a location_flag field will be collected and the record will be marked as "R" for rejected. The rest will be coded as "A" for accepted.
+
+```{python}
+#| label: 3-2
+
+###### parameters for data table go here #######
+filename = 'geographic_example.csv'
+note_fields = ['deploymentNotes'] # list as many fields as are relevant
+park_code_field = 'parkCode'
+latitude_field = 'latitude'
+longitude_field = 'longitude'
+datum_field='coordinateSystemHorizontalDatum'
+site_code_field = 'siteCode'
+
+###### Data Shaping #########
+
+# read data to dataframe
+df = pd.read_csv(f'{source_data_directory}/{filename}')
+
+# Rename Columns (may need to do some additional edits, but the function will handle most)
+df = datacleansing.data_cleanser.rename_to_camel_case(df)
+df = df.rename(columns={"noiseFloorDb": "noiseFloor_dB"})
+
+# Fix data types
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df)
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+# Clean up text fields. Add any filed names to the 'description': list.
+cleaner = datacleansing.text_cleaner.TextCleaner(df)
+df = cleaner.clean_all({'description': note_fields,})
+
+# Create data profiling report
+profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+profile.to_file(f"dataprofiling\\{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}.parquet', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}.parquet')
+
+# Run dataset against rules and apply flags and annotations
+evaluator = qckit.test_base_dq_evaluator.DQEvaluator("Ruleset.xlsx")
+results = evaluator.evaluate(df,
+  timeseries=False,
+  source_file = filename)
+
+df = results.df_flagged
+
+# Geography Checker
+print("\nMaking sure point locations are within park boundaries...")
+qckit.test_geography_checker.run_boundary_check(
+    df,
+    park_col=park_code_field,
+    lat_col=latitude_field,
+    lon_col=longitude_field,
+    site_col=site_code_field,
+    datum_col=datum_field,
+    results=results,
+    source_file=filename
+)
+
+df = results.df_flagged
+
+# Store this dataset's flagged data + flags summary under dataset-specific
+# names (e.g. results_store.geographic_example_flagged), and append this
+# dataset's criteria/acceptance rate/RRU rows onto results_store's combined
+# summary tables (results_store.criteria / .acceptance_rate / .rru).
+results_store.add(Path(filename).stem, results)
+
+# Convert everything to strings and add in NA values
+df = datacleansing.data_cleanser.convert_all_to_string(df)
+
+# Final Quick quality check (no fields should have any missing values at this point)
+qckit.data_quality_checker.data_quality_report(df, filename=f"dataprofiling/{filename}_data_quality_report.txt")
+
+df.to_csv(f'{final_data_directory}/{filename}', index=False)
+
+# Update project metadata file.
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="dataProcessingDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Data processing date", 
+    directory=project_data_directory
+)
+```
+
+## 3.3. Example Data Table - Non-Time-Series With Taxonomic Data
+
+```{python}
+#| label: 3-3-Example
+
+# parameters for data table go here:
+filename = 'taxonomy_example.csv'
+note_fields = ['notes'] # list as many fields as are relevant
+
+###### Data Shaping #########
+
+# read data to dataframe
+df = pd.read_csv(f'{source_data_directory}/{filename}')
+
+# Rename Columns (may need to do some additional edits, but the function will handle most)
+df = datacleansing.data_cleanser.rename_to_camel_case(df)
+df = df.rename(columns={"noiseFloorDb": "noiseFloor_dB"})
+
+# Fix data types
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df)
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+# Clean up text fields. Add any filed names to the 'description': list.
+cleaner = datacleansing.text_cleaner.TextCleaner(df)
+df = cleaner.clean_all({'description': note_fields,})
+
+# Create data profiling report
+profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+profile.to_file(f"dataprofiling\\{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}.parquet', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}.parquet')
+
+```
+
+## 3.4. Example Data Table - Non-Time-Series With CUI present
+
+## 3.5. Example Data Table - Non-Time-Series With no Geography, Taxonomy, or CUI
+
+## 3.6. Example Data Table - The Kitchen Sink (Geography, CUI, Taxonomy all Present)
+
+# 4. Data Quality Evaluation
+
+## 4.1 Acceptance Criteria
+
+```{python}
+#| label: acceptance-criteria
+#| echo: false
+results_store.criteria.to_csv(f'{project_data_directory}/merged-acceptance-criteria.csv', index=False)
+
+display_acceptance_criteria = results_store.criteria
+
+display_acceptance_criteria.style \
+    .hide(axis='index') \
+    .set_table_styles([{'selector': 'th', 'props': [('text-align', 'center')]}])
+
+display_acceptance_criteria
+```
+
+## 4.2 Acceptance Rates
+
+```{python}
+#| label: acceptance-rates
+#| echo: false
+results_store.acceptance_rate.to_csv(f'{project_data_directory}/merged-acceptance-rates.csv', index=False)
+
+display_acceptance_rate = results_store.acceptance_rate.rename(columns={'SourceFile': 'Dataset', 'AcceptanceRate':'Acceptance Rate'})
+int_cols = display_acceptance_rate.select_dtypes(include='number').columns.tolist()
+
+display_acceptance_rate.style \
+    .hide(axis='index') \
+    .format({c: '{:,.2f}' if display_acceptance_rate[c].dtype == 'float64' else '{:,}' for c in int_cols}) \
+    .set_properties(subset=int_cols, **{'text-align': 'right'}) \
+    .set_table_styles([{'selector': 'th', 'props': [('text-align', 'center')]}])
+    
+display_acceptance_rate
+```
+
+## 4.3 Response Rates
+
+```{python}
+#| label: return-rates
+#| echo: false
+results_store.rru.to_csv(f'{project_data_directory}/merged-RRU.csv', index=False)
+
+display_return_rate = results_store.rru.rename(columns={'SourceFile': 'Dataset'})
+int_cols = display_return_rate.select_dtypes(include='integer').columns.tolist()
+float_cols = display_return_rate.select_dtypes(include='float').columns.tolist()
+numeric_cols = int_cols + float_cols
+
+display_return_rate.style \
+    .hide(axis='index') \
+    .format({c: '{:,}' for c in int_cols} | {c: '{:,.2f}' for c in float_cols}) \
+    .set_properties(subset=numeric_cols, **{'text-align': 'right'}) \
+    .set_table_styles([{'selector': 'th', 'props': [('text-align', 'center')]}])
+    
+display_return_rate
+```
+
+# 5. Create additional data needed for eml metadata generation
+
+1.  Content units. Taken from the geodata and events tables. Note that the first and last ones do not have geospatial information in the IRMA Units database and may cause problems when creating the eml file.
+2.  Start date. Taken from the events tables.
+3.  End date. Taken from the events tables.
+
+```{python}
+#| label: create-additional-info-for-eml
+
+# User-provided parameters go here. Add in any fields in any of the data tables containing park units, or dates to be used to get the start/end dates. 
+
+project_title = 'Stream Thermal Regime Analysis in Western Parks'
+park_unit_fields = ['parkCode']
+start_date_fields = ['date']
+end_date_fields = ['date']
+
+#######
+
+utils.additional_project_metadata.build_project_metadata(
+    park_unit_fields,
+    start_date_fields,
+    end_date_fields,
+    data_directory= final_data_directory,
+    source_directory = source_data_directory,
+    project_directory = project_data_directory
+)
+```
+
+# 6. Create EML Metadata
+
+## 6.1 Edit the metadata workbook
+
+Located here: Metadata Workbook
+
+## 6.2 Create Draft Metadata
+
+Edit the following code so that it makes sense for your data package. It will then create a draft
+
+```{r}
+#| label: create-draft-metadata
+#| eval: false
+#| warning: false
+#| include: false
+
+library(pak)
+library(lubridate)
+library(svDialogs)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(openxlsx)
+library(EMLassemblyline)
+library(readr)
+library(reticulate)
+library(arrow)
+library(tidyxl)
+#pak::pkg_install("nationalparkservice/NPSdataverse")
+
+working_folder <- "./working_folder"
+metadata_template <- "./MetadataTemplate.xlsx"
+metadata_file <- list.files("./filled_form", pattern = "\\.xlsx$", full.names = TRUE)[1]
+data_files <- list.files("./working_folder", pattern = "*.csv")
+data_names <- character(length(data_files))
+data_descriptions <- character(length(data_files))
+projectMetadata <-read.csv(paste0(py$project_data_directory,'/project_metadata.csv'),header=TRUE)
+
+#------------------- Toggle different workflows --------------------------------
+
+task     <- "metadata"   # "workbook" | "fix" | "metadata" | "reboot"
+geo_data <- TRUE         # only used when task == "workbook"
+tax_data <- FALSE         # only used when task == "workbook"
+
+run_attribute_gen       <- task == "workbook"
+run_attribute_check     <- task == "workbook"
+run_specific_attr_check <- task == "fix"
+run_delete_catvars      <- task == "fix"
+run_catvar_gen          <- task %in% c("workbook", "fix")
+run_geospatial_gen      <- task == "workbook" && geo_data
+run_taxonomy_gen        <- task == "workbook" && tax_data
+run_txt_to_excel        <- task %in% c("workbook", "fix", "reboot")
+run_excel_to_txt        <- task == "metadata"
+run_eml_creation        <- task == "metadata"
+
+
+#---------------------- Fill these out!-----------------------------------------
+
+# ---- File Name ----
+# This + "_metadata.xml" will be your eventual file name.
+metadata_id             <- "ROMO_Stream_Thermal_Data"
+
+# ---- Package Title ----
+# Needs to be 5 words or more:
+package_title           <- "Stream Thermal Data from Rocky Mountain National Park"
+
+# ---- Data Info ----
+# Can be "ongoing" or "complete"
+data_type               <- "complete"
+# The park units the data was collected at.
+park_units              <- projectMetadata$value[projectMetadata$field == 'contentUnits']
+# The unit that produced the data.
+producing_units         <- c("IMD", "WRD")
+# Can be "PUBLIC", "FED ONLY", "FEDCON", "DL ONLY", or "NOCON"
+cui_code                <- c("PUBLIC")
+# Choose from "restricted", "public" or "CC0" (zero)
+int_rights              <- c("public")
+language                <- c("English")
+
+# ---- Taxonomy Info ----
+# The file(s) where scientific names are located.
+#data_taxa_tables        <- "taxonomy.csv"
+# The column where your scientific names are within the data files.
+#data_taxa_fields        <- "species"
+
+# ---- Geospatial Info ----
+# The table with the geographic coordinates.
+data_coordinates_table  <- "sitelist_data.csv"
+# The columns with the latitude, longitude, and name of that point.
+data_latitude           <- "latitude"
+data_longitude          <- "longitude"
+data_sitename           <- "site"
+
+# ---- Date Info ----
+startdate = projectMetadata$value[projectMetadata$field == 'startDate']
+enddate = projectMetadata$value[projectMetadata$field == 'endDate']
+
+#--------------------- You don't need to edit this next bit --------------------
+data_urls <- c(rep("temporary URL", length(data_files)))
+
+# 01: Creates attribute txt files.
+if (run_attribute_gen) source(file.path("source_code", "01_attribute_generation.R"))
+
+# 02: Checks attribute txt files to make sure classes are correct. A table will
+#     pop up for editing. Valid classes: "numeric", "categorical", "character", "Date"
+if (run_attribute_check) source(file.path("source_code", "02_attribute_check.R"))
+
+# 03: Call up a specific table to recheck its attribute classes.
+if (run_specific_attr_check) source(file.path("source_code", "03_specific_attribute_check.R"))
+
+# 04: Deletes catvar data so you can regenerate it cleanly.
+if (run_delete_catvars) source(file.path("source_code", "04_delete_catvars.R"))
+
+# 05: Creates categorical variable txt files.
+if (run_catvar_gen) source(file.path("source_code", "05_catvar_generation.R"))
+
+# 06: Creates geospatial txt files.
+if (run_geospatial_gen) source(file.path("source_code", "06_geospatial_generation.R"))
+
+# 07: Creates taxonomy txt files. This sometimes takes a while to run.
+#     See script for helpful tips if your taxonomy isn't resolving.
+if (run_taxonomy_gen) source(file.path("source_code", "07_taxonomy_generation.R"))
+
+# 08: Uses txt files to populate the Excel document.
+if (run_txt_to_excel) source(file.path("source_code", "08_txt_to_excel.R"))
+
+# 09: Excel to txt files.
+if (run_excel_to_txt) source(file.path("source_code", "09_excel_to_txt.R"))
+
+# 10: Draft EML creation. 
+if (run_eml_creation) source(file.path("source_code", "10_Draft_EML_creation.R"))
+```
+
+## 6.3 DataStore Operations
+
+The following will create a draft DataStore records for your data package, drr, data processing script, and the associated project. Once they exist you can add dois to the metadata.
+
+```{python}
+#| label: set-up-draft-datastore-references
+#| eval: false
+#| include: false
+
+#################
+data_package_title = r.package_title
+script_title = f'{data_package_title}: Data Processing Script'
+drr_title = f'{data_package_title}: Data Release Report' 
+
+utils.datastore.generate_draft_reference(
+    reference_type='Datapackage',
+    title=data_package_title,
+    project_metadata_location=project_data_directory,
+    dev=True,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='Script',
+    title=script_title,
+    project_metadata_location=project_data_directory,
+    dev=True,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='PublishedReport',
+    title=drr_title,
+    project_metadata_location=project_data_directory,
+    dev=True,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='Project',
+    title=project_title,
+    project_metadata_location=project_data_directory,
+    dev=True,
+)
+```
+
+```{r}
+#| eval: false
+#| warning: false
+#| include: false
+
+projectMetadata <-read.csv(paste0(py$project_data_directory,'/project_metadata.csv'),header=TRUE)
+
+# If you already have a draft reference on DataStore that you want to upload 
+# your data package to (for instance, during peer review you noticed you needed 
+# to make some adjustments), you can add the DOI to metadata without creating a 
+# new draft reference using:
+
+my_metadata <- EMLeditor::set_doi(my_metadata, projectMetadata$value[projectMetadata$field == 'Datapackage'], force=TRUE)
+
+# If you want to add your data package to a project, uncomment and edit the
+# reference code in the following function, where "2318543" is the DataStore
+# Reference id for the Project that the data package should be linked to. Once 
+# the metadata are extracted on DataStore, your data package will automatically 
+# be added to the DataStore project. 
+
+my_metadata <- EMLeditor::set_project(my_metadata, projectMetadata$value[projectMetadata$field == 'Project'], force=TRUE)
+
+my_metadata <- EMLeditor::set_drr(
+    my_metadata, 
+    projectMetadata$value[projectMetadata$field == 'PublishedReport'],
+    drr_title=py$drr_title,
+    force=TRUE)
+```
+
+## 6.4 Create Final Metadata
+
+```{r}
+#| eval: false
+#| warning: false
+#| include: false
+
+# 11: Final EML creation. If you are publishing on IRMA, please uncomment 
+if (run_eml_creation) source(file.path("source_code", "11_Final_EML_creation.R"))
+```
+
+# 7. Stash files
+
+```{python}
+#| eval: false
+#| include: false
+
+# move metadata file from project root directory to the data package direcotry
+
+metadataFile = r.xml_main
+
+if os.path.exists(metadataFile):
+  os.replace(r.xml_main,f"data_package_for_uploading/{r.xml_main}")
+  print(f"Moved: {metadataFile} -> data_package_for_uploading")
+else:
+    print(f"File not found: {metadataFile}")
+
+# copy data files from working directory to data package directory for upload
+
+files = r.data_files
+
+source = "working_folder"
+destination = "data_package_for_uploading"
+
+os.makedirs(destination, exist_ok=True)
+
+for filename in files:
+    src_path = os.path.join(source, filename)
+    dst_path = os.path.join(destination, filename)
+
+    if os.path.exists(src_path):
+        shutil.copy(src_path, dst_path)
+        print(f"Copied: {filename}")
+    else:
+        print(f"Not found, skipping: {filename}")
+```
+
+# 8. Create Data Release Report from the EML metadata and data quality evaluation results
+
+```{python}
+#| label: create-drr
+#| eval: false
+#| include: false
+
+# find the metadata xml file in the upload folder by wildcard, rather
+# than relying on the r.xml_main value being available
+xml_matches = glob.glob("data_package_for_uploading/*.xml")
+if not xml_matches:
+    raise FileNotFoundError("No .xml file found in data_package_for_uploading")
+xml_main = xml_matches[0]
+
+#Create html version of metadata
+utils.create_drr.run(xml_main)
+```

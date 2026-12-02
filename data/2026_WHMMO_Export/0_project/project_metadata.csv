@@ -1,0 +1,38 @@
+field,value,description,data package
+project_data_directory,data/2026_WHMMO_Export/0_project,project data directory,2026_WHMMO_Export
+source_data_directory,data/2026_WHMMO_Export/1_source,source data directory,2026_WHMMO_Export
+qc_data_directory,data/2026_WHMMO_Export/2_qcready,QC data directory,2026_WHMMO_Export
+final_data_directory,data/2026_WHMMO_Export/3_analysisready,final data directory,2026_WHMMO_Export
+eml_working_directory,data/2026_WHMMO_Export/4_emlworking,eml working directory,2026_WHMMO_Export
+dpkg_data_directory,data/2026_WHMMO_Export/5_datapackagefiles,data package directory,2026_WHMMO_Export
+data_profiling_directory,data/2026_WHMMO_Export/2_qcready/dataprofiling,data profiling report directory,2026_WHMMO_Export
+project_metadata_path,data/2026_WHMMO_Export/0_project/project_metadata.csv,project metadata file location,2026_WHMMO_Export
+project_title,National Park Service Wildlife Mortality and Morbidity Observations,Project Title,2026_WHMMO_Export
+data_package_title,"Wildlife Mortality and Morbidity Observations Data Package, October 2026",Data Package Title,2026_WHMMO_Export
+producing_units,"BRD,NRSS",Producing Units,2026_WHMMO_Export
+startDate,1990-08-14,Start date of the period of record,2026_WHMMO_Export
+endDate,2026-09-30,End date of the period of record,2026_WHMMO_Export
+data_package_file_prefix,2026_WHMMO_Export,Data Package File Prefix,2026_WHMMO_Export
+cui_code,Public,CUI Code,2026_WHMMO_Export
+int_rights,public,Intellectual Rights,2026_WHMMO_Export
+language,English,Language,2026_WHMMO_Export
+data_type,ongoing,Data Type,2026_WHMMO_Export
+script_title,"Wildlife Mortality and Morbidity Observations Data Package, October 2026: Data Processing Script",Script DataStore Reference Title,2026_WHMMO_Export
+drr_title,"Wildlife Mortality and Morbidity Observations Data Package, October 2026: Data Release Report",Data Release Report DataStore Reference Title,2026_WHMMO_Export
+script_reference_code,2321174,reference code for the data processing script,2026_WHMMO_Export
+project_reference_code,2316908,reference code for the associated project,2026_WHMMO_Export
+taxonomy_tables,WHMMO_data.csv,"Data files with scientific names, for taxonomic coverage (pipe-delimited)",2026_WHMMO_Export
+taxonomy_field,scientificName,Field holding the scientific names,2026_WHMMO_Export
+abstract,"The National Park Service (NPS) Wildlife Health Morbidity & Mortality Observation (WHMMO) database is available to anyone within the NPS. It is a unique tool to track wildlife information and disease processes in wildlife. At the park level, information can help track general wildlife observations, illnesses, or deaths to determine incidence of disease. At a more broad level, the collected data is used for historical purposes in tracking wildlife and zoonotic disease outbreaks, informing management decisions, evaluating the effectiveness of management decisions, and providing a searchable record for park documentation in addition to exploring new avenues of research that may impact animal, human, and environmental health. 
+
+This data package contains data from WHMMO between 1990-08-14 and 2026-09-30.",Data package abstract; used in place of the metadata workbook's abstract,2026_WHMMO_Export
+UNITS_Access_Date,2026-10-09,Date data were accessed from the NPS IRMA TAXONOMY database,2026_WHMMO_Export
+WHMMO_Access_Date,2026-10-09,Date data were accessed from the NPS IRMA WHMMO database,2026_WHMMO_Export
+ITISAccessDate,2026-10-09,Date taxonomic data were downloaded from ITIS,2026_WHMMO_Export
+dataProcessingDate,2026-10-09,Data processing date,2026_WHMMO_Export
+contentUnits,"ACAD,AGFO,ALPO,ANDE,ANTI,APIS,ARCH,ARPO,ASIS,AZRU,BADL,BAND,BEOL,BIBE,BICA,BICY,BISC,BISO,BLCA,BRCA,BUFF,CABR,CACH,CACO,CAGR,CAHA,CAHE,CAKR,CALO,CANY,CARE,CATO,CAVE,CAVO,CEBR,CHIC,CHIR,CHIS,CHOH,CHRI,COLM,CORO,CRMO,CUGA,CURE,CUVA,DETO,DEVA,DEWA,DINO,DRTO,ELMA,EVER,FIIS,FLFO,FODA,FOLA,FOUS,FOWA,GAAR,GATE,GETT,GEWA,GLAC,GLBA,GLCA,GOGA,GOSP,GRBA,GRCA,GRPO,GRSA,GRSM,GRTE,GUIS,GUMO,GWCA,GWMP,HAFE,HAVO,HEHO,HOFU,HOVE,INDU,ISRO,JECA,JOTR,KATM,KEFJ,KLGO,KNRI,LABE,LACL,LAVO,MACA,MANA,MEVE,MOCA,MOJA,MONO,MORA,MORU,NABR,NACE,NCCO,NIOB,NOCA,OLYM,ORCA,ORPI,OZAR,PAIS,PARA,PECO,PEFO,PINN,PIPE,PIRO,PISP,PORE,PRWI,REDW,ROCR,ROMO,RUCA,SAGU,SAMO,SAPU,SARA,SCBL,SEKI,SHEN,SLBE,TAPR,THRO,TICA,TUMA,VAFO,VALL,VICK,VOYA,WHHO,WHIS,WHSA,WICA,YELL,YOSE,ZION",Park units where data in this data package were collected,2026_WHMMO_Export
+file_names,WHMMO_data.csv,"Data package file names, in data_files order (pipe-delimited)",2026_WHMMO_Export
+data_names,Snapshot of data from the NPS WHMMO Application,"Data table names, in the same order as file_names (pipe-delimited)",2026_WHMMO_Export
+data_descriptions,Snapshot of data from the NPS Wildlife Mortality and Morbidity Observations application from program inception through 2026-09-30,"Data table descriptions, in the same order as file_names (pipe-delimited)",2026_WHMMO_Export
+data_package_reference_code,2321173,reference code for the data package,
+drr_reference_code,2321175,reference code for the data release report

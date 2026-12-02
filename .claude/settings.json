@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(\"/c/Users/Joe/miniforge3/python.exe\" -m py_compile \"e:/DataPackagerTemplate/qckit/test_base_dq_evaluator.py\")",
+      "Bash(\"/c/Users/Joe/miniforge3/python.exe\" -m py_compile \"e:/DataPackagerTemplate/qckit/results_store.py\" \"e:/DataPackagerTemplate/qckit/__init__.py\")",
+      "Bash(\"/c/Users/Joe/miniforge3/python.exe\" -m py_compile \"e:/DataPackagerTemplate/qckit/results_store.py\")",
+      "Bash(\"/c/Users/Joe/miniforge3/python.exe\" -m py_compile qckit/test_base_dq_evaluator.py)",
+      "Bash(\"/c/Users/Joe/miniforge3/python.exe\" -m py_compile \"e:/DataPackagerTemplate/qckit/test_geography_checker.py\")"
+    ]
+  }
+}

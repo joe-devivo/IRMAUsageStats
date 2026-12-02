@@ -1,0 +1,38 @@
+{
+  "criteria": [],
+  "criteria_columns": [],
+  "acceptance_rate": [],
+  "acceptance_rate_columns": [],
+  "rru": [],
+  "rru_columns": [],
+  "processing": {
+    "commercial_tours_data": [
+      {
+        "key": "read",
+        "text": "Source data files were read into the processing environment",
+        "detail": "232 records, 40 fields"
+      },
+      {
+        "key": "drop_duplicates",
+        "text": "Exact duplicate records were removed",
+        "detail": "0 removed"
+      },
+      {
+        "key": "fix_types",
+        "text": "Field data types were inferred from their contents, and fields were converted to numeric, integer, date/time, or true/false types only where every value converted without loss; all other fields were kept as text",
+        "detail": "23 true/false, 6 integer, 6 numeric"
+      },
+      {
+        "key": "clean_text:baseline",
+        "text": "Leading, trailing, and repeated spaces were removed from all text fields, line breaks were replaced with ' | ', and blank values were set to missing",
+        "detail": "5 text fields, 10 values changed"
+      },
+      {
+        "key": "convert_all_to_string",
+        "text": "All values were formatted as text for export to comma-separated values (CSV) files, with missing values written as 'NA'",
+        "detail": "232 records"
+      }
+    ]
+  },
+  "datasets": {}
+}

@@ -1,0 +1,31 @@
+field,value,description,data package
+project_data_directory,data/NPS_Commercial_Services_Data_2024/0_project,project data directory,NPS_Commercial_Services_Data_2024
+source_data_directory,data/NPS_Commercial_Services_Data_2024/1_source,source data directory,NPS_Commercial_Services_Data_2024
+qc_data_directory,data/NPS_Commercial_Services_Data_2024/2_qcready,QC data directory,NPS_Commercial_Services_Data_2024
+final_data_directory,data/NPS_Commercial_Services_Data_2024/3_analysisready,final data directory,NPS_Commercial_Services_Data_2024
+eml_working_directory,data/NPS_Commercial_Services_Data_2024/4_emlworking,eml working directory,NPS_Commercial_Services_Data_2024
+dpkg_data_directory,data/NPS_Commercial_Services_Data_2024/5_datapackagefiles,data package directory,NPS_Commercial_Services_Data_2024
+data_profiling_directory,data/NPS_Commercial_Services_Data_2024/2_qcready/dataprofiling,data profiling report directory,NPS_Commercial_Services_Data_2024
+project_metadata_path,data/NPS_Commercial_Services_Data_2024/0_project/project_metadata.csv,project metadata file location,NPS_Commercial_Services_Data_2024
+project_title,Hedonic Price Model of Determinants of Commercial Tour Value in National Parks,Project Title,NPS_Commercial_Services_Data_2024
+data_package_title,"Commercial Services Data from National Park Service Intermountain, Pacific West, and Southeast Regions, 2024",Data Package Title,NPS_Commercial_Services_Data_2024
+producing_units,"SRRD,NRSS",Producing Units,NPS_Commercial_Services_Data_2024
+startDate,2024-01-01,Start date of the period of record,NPS_Commercial_Services_Data_2024
+endDate,2024-12-30,End date of the period of record,NPS_Commercial_Services_Data_2024
+data_package_file_prefix,NPS_Commercial_Services_Data_2024,Data Package File Prefix,NPS_Commercial_Services_Data_2024
+cui_code,Public,CUI Code,NPS_Commercial_Services_Data_2024
+int_rights,public,Intellectual Rights,NPS_Commercial_Services_Data_2024
+language,English,Language,NPS_Commercial_Services_Data_2024
+data_type,complete,Data Type,NPS_Commercial_Services_Data_2024
+script_title,"Commercial Services Data from National Park Service Intermountain, Pacific West, and Southeast Regions, 2024: Data Processing Script",Script DataStore Reference Title,NPS_Commercial_Services_Data_2024
+drr_title,"Commercial Services Data from National Park Service Intermountain, Pacific West, and Southeast Regions, 2024: Data Release Report",Data Release Report DataStore Reference Title,NPS_Commercial_Services_Data_2024
+script_reference_code,2321138,reference code for the data processing script,NPS_Commercial_Services_Data_2024
+project_reference_code,2321139,reference code for the associated project,NPS_Commercial_Services_Data_2024
+unitAccessDate,2026-10-07,Date units data were accessed from the NPS IRMA Units database,NPS_Commercial_Services_Data_2024
+dataProcessingDate,2026-10-07,Data processing date,NPS_Commercial_Services_Data_2024
+contentUnits,"ARCH,BAND,BIBE,BLCA,BLRI,BRCA,CANY,CARE,CASA,CEBR,CHCU,COLM,CRLA,DETO,DEVA,GLAC,GLCA,GOGA,GRCA,GRSA,GRSM,GRTE,JOTR,LAVO,MEVE,MORA,MUWO,NATR,NOCA,OLYM,PECO,PORE,REDW,ROMO,SAGU,SAMO,SEKI,YELL,YOSE,ZION",Park units where data in this data package were collected,NPS_Commercial_Services_Data_2024
+file_names,commercial_tours_data.csv,"Data package file names, in data_files order (pipe-delimited)",NPS_Commercial_Services_Data_2024
+data_names,"Commercial Tours Data, 2024","Data table names, in the same order as file_names (pipe-delimited)",NPS_Commercial_Services_Data_2024
+data_descriptions,"Commercial Services Data from National Park Service Intermountain, Pacific West, and Southeast Regions, 2024","Data table descriptions, in the same order as file_names (pipe-delimited)",NPS_Commercial_Services_Data_2024
+data_package_reference_code,2321135,reference code for the data package,NPS_Commercial_Services_Data_2024
+drr_reference_code,2321136,reference code for the data release report,NPS_Commercial_Services_Data_2024

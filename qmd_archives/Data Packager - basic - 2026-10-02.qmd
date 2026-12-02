@@ -1,0 +1,1065 @@
+---
+title: "Data Processing & Packaging Template"
+format: html
+editor: visual
+engine: knitr
+---
+
+# **Data Processing & Packaging Template**
+
+# 1. Environment Setup
+
+## 1.1. Python Environment
+
+```{python}
+#| label: 1-1-python-environment-setup
+# standard packages that tend to be needed. Delete any that aren't or add more as appropriate.
+import pandas as pd
+import os
+from ydata_profiling import ProfileReport
+from datetime import date
+import shutil
+import glob
+from pathlib import Path
+
+# specific for taxonomy
+from urllib.request import urlretrieve
+import zipfile
+import sqlite3
+
+# import data cleansing & qc scripts
+import datacleansing
+import qckit
+import utils
+
+# Set pandas display options3
+pd.set_option('display.max_rows', 100)  # Maximum rows to display
+pd.set_option('display.max_columns', 20)  # Maximum columns to display
+pd.set_option('display.float_format', '{:.2f}'.format)  # Format for floats
+pd.set_option('display.colheader_justify', 'center')  # Align column headers
+
+```
+
+## 1.2. R Environment
+
+```{r}
+#| label: 1-2-R-environment-setup
+#| include: false
+
+library(pak)
+library(lubridate)
+library(svDialogs)
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(openxlsx)
+library(EMLassemblyline)
+library(readr)
+library(reticulate)
+library(arrow)
+library(tidyxl)
+#pak::pkg_install("nationalparkservice/NPSdataverse")
+```
+
+# 2. Project Information
+
+Edit the following as appropriate. Trying to keep all the user-provided information about the project in one place.
+
+```{python}
+#| label: 2-1-project-information
+#| include: false
+
+project_title = 'ProjectTitle'
+data_package_title = 'DataPackageTitle'
+data_package_file_prefix = "DataPackageFilePrefix"
+project_reference_code = '' # leave as '' if you will be creating it later this from a data field
+script_reference_code = '' # leave as '' if you will be creating it later this from a data field
+producing_units = ['UnitCode']
+cui_code = 'Public'
+int_rights = 'public' # choose from "restricted", "public" or "CC0" (zero)
+language = 'English'
+data_type = 'ongoing' # Can be "ongoing" or "complete"
+
+# Temporal coverage (optional)
+data_package_start_date = '1997-01-01' # leave as '' if you will be pulling this from a data field
+data_package_end_date = '' # leave as '' if you will be pulling this from a data field
+
+# Taxonomic coverage
+
+###################### Do not edit below ###############
+
+# Create directory structure and write project metadata; exposes the directory variables, project_metadata, and results_store
+globals().update(utils.general_utilities.write_project_metadata(project_title, data_package_title, data_package_file_prefix, project_reference_code, producing_units, cui_code, int_rights, language, data_type, data_package_start_date, data_package_end_date, script_reference_code))
+
+#
+delete_project_directories("DataPackageFilePrefix", include_project=True)
+
+```
+
+# 3. Data Retrieval
+
+Get data from various sources and put them into the "data/1_source" directory for processing.
+
+```{python}
+#| label: 3-pull-data-from-external-sources
+#| eval: false
+#| include: false
+
+#### PULLING DATA FROM IRMA (UNITS) ####
+
+# NOTE: IRMA data are only available to NPS users with read access to the relevant databases who are on the network. For the IRMA queries to work, you will need to update your .Renviron file with connection settings (this will only work for internal NPS staff with appropriate permissions). Instructions are at https://github.com/joe-devivo/scratchpad/blob/main/Renviron%20settings%20instructions.qmd. 
+
+engine_irma_unit = utils.general_utilities.get_engine("IRMA_UNIT")
+
+SQL_units = """
+SELECT        TOP (100) PERCENT SSRS.NPS_BND_Units_forDisplay_wgs_pt.OBJECTID, dbo.Unit.Code AS parkCode, dbo.Unit.FullName AS parkFullName, CAST(SSRS.NPS_BND_Units_forDisplay_wgs_pt.Shape AS NVARCHAR(200)) 
+                         AS parkCentroid
+FROM            SSRS.NPS_BND_Units_forDisplay_wgs_pt FULL OUTER JOIN
+                         dbo.Unit ON SSRS.NPS_BND_Units_forDisplay_wgs_pt.UNIT_CODE = dbo.Unit.Code
+ORDER BY parkCode
+"""
+
+units = pd.read_sql(SQL_units, engine_irma_unit)
+
+engine_irma_unit.dispose()
+
+# Write data frames to csv files
+units.to_parquet(f'{source_data_directory}/units.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="UNITS_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date units data were accessed from the NPS IRMA Units database", 
+    directory=project_data_directory
+)
+
+#### PULLING DATA FROM IRMA (PUPS) ####
+
+# NOTE: IRMA data are only available to NPS users with read access to the relevant databases who are on the network. For the IRMA queries to work, you will need to update your .Renviron file with connection settings (this will only work for internal NPS staff with appropriate permissions). Instructions are at https://github.com/joe-devivo/scratchpad/blob/main/Renviron%20settings%20instructions.qmd. 
+
+engine_irma_pups = utils.general_utilities.get_engine("IRMA_PUPS")
+
+
+SQL_legacy_data = """
+SELECT TOP (100) PERCENT ProposalNumber AS proposalNumber, PROP_NAME AS unitCode, PROP_YEAR AS year, REGION AS region, STATE AS state, Pest1 AS pest1, Pest2 AS pest2, Pest3 AS pest3, PesticideName AS pesticideName, EPAREGNUM AS epaRegNum, 
+             PesticideType AS pesticideType, HERB AS herb, PRODUCTBY AS productby, Purpose AS purpose, AppMethod AS appMethod, Site1 AS site1, Site2 AS site2, START_MO AS startMo, END_MO AS endMo, UNITSBY AS unitsby, ACRES AS acres, SQFT AS sqft, CULT_ZONE AS cultZone, 
+             NAT_ZONE AS natZone, SPEC_ZONE AS specZone, DEV_ZONE AS devZone, EXOTIC AS exotic, MULT AS mult, LASTYR AS lastyr, EPA AS epa, T_AND_E AS tAndE, WATER AS water, Q_MON AS qMon, T_HOLD AS tHold, NON_CHEM AS nonChem, LAST AS last, 
+             APPLIED AS applied, AMTAPPLIEDYR AS amtappliedyr, UNIT AS unit, AMOUNT AS amount, TREATEDBY AS treatedby, ACT_ACRES AS actAcres, ACT_SQFT AS actSqft, Status AS status, DATE_STATUS AS dateStatus, DATE_UPDATED AS dateUpdated, 
+             DATE_CREATED AS dateCreated, DATE_SUBMITTED AS dateSubmitted, STATUSBY AS statusby, BIOGENE AS biogene, AllActiveIngredients AS activeIngredients, CONCONST AS conconst, AI1 AS ai1Code, AI1Name AS ai1Names, 
+             AI1CONVERT AS ai1Conv, AI1Applied AS ai1Applied, AI2 AS ai2Code, AI2Name AS ai2Names, AI2CONVERT AS ai2Conv, AI2Applied AS ai2Applied, AI3 AS ai3Code, AI3Name AS ai3Names, AI3CONVERT AS ai3Conv, AI3Applied AS ai3Applied, AI4 AS ai4Code, AI4Name AS ai4Names, 
+             AI4CONVERT AS ai4Conv, AI4Applied AS ai4Applied
+FROM   SSRS.GetProposalDetailLegacyData
+ORDER BY proposalNumber;
+"""
+
+SQL_current_data = """
+SELECT TOP (100) PERCENT Number AS proposalNumber, UnitCode, Fullname AS parkFullName, Year, PesticideCode, ChemicalNames, ChemicalCode, DryPoundUsed, ProposalStatus, StateCode, RegionCode, YearLastApprovedIPMPlan, CreatedDate, 
+             NEPAHasCategorical, NEPACategoricalDate, NEPAHasEnvironmentalAssessment, NEPAEnvironmentalAssessmentDate, NEPAEnvironmentalImpactDate, NEPAHasEnvironmentalImpact, NEPAStatus, PEPCNumber, PMISNumber, FMSSNumber, LastModifiedDate, 
+             SubmittedToRegionDate, SubmittedToWASODate, AssignedDate, AssignedToWASODate, ApprovedByDate, ApprovedByWASODate, ProductNames, StartMo, EndMo, IsStateRegistered, HasDangerLabel, MultipleApplicationsRequired, ApplicationApprovedPreviousYear, 
+             ApprovedPUPSNumber, TotalAmountUsed, AmountUsed_UOM, ActualTreatmentArea, ActualTreatmentUnitOfMeasurement, AcresTreated, EstimateTreatmentUnitOfMeasurement, ApproxAcresTreated, CorrectedTotalAmountUsed, CorrectedUsed_UOM, 
+             CorrectedActualTreatmentArea, CorrectedTreatmentUnitOfMeasurement, CorrectedAcresTreated, ApplicationMethods, PestDescription, HasNativeGenera, HasPotentialTEImpact, AnyInvasive, AtActionThreshold, InCulturalZone, InNaturalZone, InSpecialZone, 
+             InDevelopedZone, InBodyOfWater, Comment, HasPesticide, HasBCA, HasGMO, IsPoliticallySensitive, PoliticalDetails, PhoneConcur, AppliedWithoutProposal, AppliedWithoutProposalDetails, 
+             NativeGenusTaxonDetails, InvasiveTaxonDetails, PhoneConcurDate, UseLogComments, CategoricalExclusionDetails, ProposalPurpose, ProposalDeteailedPurpose, DetailedPurposeOther, PurposeOther, ProposalSites, 
+             Behavioral, BehavioralDetails, Biological, BiologicalDetails, Chemical, ChemicalDetails, Cultural, CulturalDetails, Educational, EducationalDetails, Genetic, GeneticDetails, Mechanical, MechanicalDetails, Physical, PhysicalDetails, Prevention, PreventionDetails, EPASites, 
+             ConductBy
+FROM   SSRS.PUPSDataExportwithChemicalUse
+ORDER BY proposalNumber;
+"""
+
+SQL_species_treated = """
+SELECT Number AS proposalNumber, Pest1 AS pest1, Pest2 AS pest2, Pest3 AS pest3
+FROM   SSRS.PUPSDataExportwithChemicalUse;
+"""
+
+SQL_BCAGMO_data = """
+SELECT TOP (100) PERCENT Number AS proposalNumber, UnitCode, Fullname AS parkFullName, Year, BCAName, Type, ProposalStatus, Pests, BCScientificAName, AphisPermitNumber, Lifecycle, PreviouslyReleased, WasPreviousReleaseSuccessful, IsIndigenous, Source, 
+             ApplicationApprovedPreviousYear, LastPesticideApplicationDate, OtherPesticidesPlanned, RelatedPUPNumber, StartMo, EndMo, MultipleApplicationsRequired, DateReceived, BCAAppMethods, OtherApplicationMethodDetails, IsActualTotal, Rule330List, RearingLab, StateCode, 
+             RegionCode, YearLastApprovedIPMPlan, CreatedDate, NEPAHasCategorical, NEPACategoricalDate, NEPAHasEnvironmentalAssessment, NEPAEnvironmentalAssessmentDate, NEPAEnvironmentalImpactDate, NEPAHasEnvironmentalImpact, NEPAStatus, PEPCNumber, 
+             PMISNumber, FMSSNumber, LastModifiedDate, SubmittedToRegionDate, SubmittedToWASODate, AssignedDate, AssignedToWASODate, ApprovedByDate, ApprovedByWASODate, ApplicationMethods, PestDescription, HasNativeGenera, HasPotentialTEImpact, AnyInvasive, 
+             AtActionThreshold, InCulturalZone, InNaturalZone, InSpecialZone, InDevelopedZone, InBodyOfWater,  Comment, HasPesticide, HasBCA, HasGMO, IsPoliticallySensitive, PoliticalDetails, PhoneConcur, 
+             AppliedWithoutProposal, AppliedWithoutProposalDetails, NativeGenusTaxonDetails, InvasiveTaxonDetails, PhoneConcurDate, UseLogComments, CategoricalExclusionDetails, ProposalPurpose, ProposalDeteailedPurpose, DetailedPurposeOther, PurposeOther, 
+             ProposalSites, Behavioral, BehavioralDetails, Biological, BiologicalDetails, Chemical, ChemicalDetails, Cultural, CulturalDetails, Educational, EducationalDetails, Genetic, GeneticDetails, Mechanical, MechanicalDetails, Physical, PhysicalDetails, 
+             Prevention, PreventionDetails, TotalAmountUsed, AmountUsed_UOM, ActualTreatmentArea, ActualTreatmentUnitOfMeasurement, AcresTreated, EstimateTreatmentUnitOfMeasurement, ApproxAcresTreated, CorrectedTotalAmountUsed, CorrectedUsed_UOM, 
+             CorrectedActualTreatmentArea, CorrectedTreatmentUnitOfMeasurement, CorrectedAcresTreated, ConductBy
+FROM   SSRS.GetProposalBCAGMO
+ORDER BY proposalNumber
+"""
+
+legacy_data = pd.read_sql(SQL_legacy_data, engine_irma_pups)
+current_data = pd.read_sql(SQL_current_data, engine_irma_pups)
+species_treated = pd.read_sql(SQL_species_treated, engine_irma_pups)
+BCAGMO_data = pd.read_sql(SQL_BCAGMO_data, engine_irma_pups)
+
+engine_irma_pups.dispose()
+
+# Write data frames to csv files
+legacy_data.to_parquet(f'{source_data_directory}/legacy_data.parquet', index=False)
+current_data.to_parquet(f'{source_data_directory}/current_data.parquet', index=False)
+species_treated.to_parquet(f'{source_data_directory}/species_treated.parquet', index=False)
+BCAGMO_data.to_parquet(f'{source_data_directory}/BCAGMO_data.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="PUPS_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date PUPS data were accessed from the NPS IRMA Units database", 
+    directory=project_data_directory
+)
+```
+
+Get data from ITIS for taxonomic processing
+
+```{python}
+#| label: 3-create-TSN-lookup-from-ITIS
+#| eval: false
+#| include: false
+
+utils.ITIS_data.refresh_itis_data(refresh=True, source_data_directory=source_data_directory, project_data_directory=project_data_directory)
+
+```
+
+# 4. Data Processing
+
+General workflow. One code chunk for each data table with two sections:
+
+1.  Read data file from source directory and do some shaping, renaming of fields, reformatting of fields to standards, and adding in additional fields as appropriate for the dataset to improve usability and interoperability (CUI, taxonomy, etc.). Data written to the 'data/2_qcready' folder as a parquet file to preserve field type and compress the file size. A data profiling report is also created in this stage.
+2.  QC. Run standard tests appropriate for the data, identify and flag/annotate data that don't pass data quality objectives, and summarize findings. Intent is to provide the data analyst with information needed to correct data, either through data correction scripts, or by correcting data at the source. To be run iteratively until the dataset is sufficiently cleaned. Also write the final data to the 'data/3_analysisready' folder for data packaging.
+
+The following sections can be used as a template for each data table in a data package.
+
+## 4.1. Pesticide Use Data, 2012-Present
+
+```{python}
+#| label: 4-1-pesticide-use-2012-present
+
+###### parameters for data table go here #######
+
+filename = 'current_data.parquet'
+note_fields = ['pestDescription','actionDetails','parkConditions', 'regionConditions', 'comment','appliedWithoutProposalDetails','invasiveTaxonDetails','useLogComments','categoricalExclusionDetails'] # list as many fields as are relevant. Leave as [''] if none. Field names need to match what they are converted to in camelCase.
+
+###### Data Shaping #########
+
+# read data to dataframe
+# Pesticide Code and Chemical Code are numeric-looking but carry
+# significant leading zeros (e.g. "080301") - read as strings so
+# pandas' automatic type inference doesn't strip them before the
+# DataTypeFixer step even runs.
+df = pd.read_parquet(f'{source_data_directory}/{filename}')
+
+# Delete duplicate rows
+df = df.drop_duplicates().reset_index(drop=True)
+
+# convert column names to camel case
+df = datacleansing.data_cleanser.rename_to_camel_case(df)
+
+# Rename Columns (may need to do some additional edits, but the function will handle most)
+df = df.rename(columns={"pesticideName(s)": "pesticideNames",
+                       "amountUsedUom": "amountUsed_UOM",
+                       "actualTreatmentUnitOfMeasurement": "actualTreatment_UOM",
+                       "estimateTreatmentUnitOfMeasurement": "estimateTreatment_UOM",
+                       "correctedUsedUom": "correctedUsed_UOM",
+                       "correctedTreatmentUnitOfMeasurement": "correctedTreatment_UOM",})
+# Fix data types
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df)
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+# Clean up text fields. 
+cleaner = datacleansing.text_cleaner.TextCleaner(df)
+df = cleaner.clean_all({'description': note_fields,})
+
+# Create data profiling report
+#profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+#profile.to_file(f"{data_profiling_directory}/{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}')
+
+# Perform manual corrections
+df['yearLastApprovedIpmPlan'] = df['yearLastApprovedIpmPlan'].astype(str).str.replace(r'\.\d+$', '', regex=True)
+
+# one last duplicate removal check
+df = df.drop_duplicates().reset_index(drop=True)
+
+# Run dataset against rules and apply flags and annotations
+evaluator = qckit.dq_evaluator.DQEvaluator("Ruleset.xlsx")
+results = evaluator.evaluate(df,
+  timeseries=False,
+  source_file = filename)
+
+# Attach this dataset's QC results to the shared results_store so the
+# combined acceptance-criteria/rate and RRU tables in section 5 pick it up.
+results_store.add(os.path.splitext(filename)[0], results)
+
+df = results.df_flagged
+
+# Convert everything to strings and add in NA values
+df = datacleansing.data_cleanser.convert_all_to_string(df)
+
+# Final Quick quality check (no fields should have any missing values at this point)
+qckit.data_quality_checker.data_quality_report(df, filename=f"{data_profiling_directory}/{filename}_data_quality_report.txt")
+
+df.to_csv(f'{final_data_directory}/{filename}.csv', index=False)
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+# Update project metadata file.
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="dataProcessingDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Data processing date", 
+    directory=project_data_directory
+)
+```
+
+## 4.2. Species Treated
+
+```{python}
+#| label: 4-2-species-treated
+
+###### parameters for data table go here #######
+filename = 'species_treated.parquet'
+note_fields = [''] # list as many fields as are relevant. Leave as [''] if none. Field names need to match what they are converted to in camelCase.
+
+###### Data Shaping #########
+
+# read data to dataframe
+df = pd.read_parquet(f'{source_data_directory}/{filename}')
+
+# Collapse the repeated Pest1/Pest2/Pest3 columns into a single tidy
+# verbatimIdentification column, one row per non-empty pest value.
+df = datacleansing.dataframe_tidier.melt_repeated_columns(
+    df,
+    value_cols=['pest1', 'pest2', 'pest3'],
+    value_name='verbatimIdentification',
+    id_cols='proposalNumber',
+)
+
+# Delete duplicate rows
+df = df.drop_duplicates().reset_index(drop=True)
+
+# convert column names to camel case
+df = datacleansing.data_cleanser.rename_to_camel_case(df)
+
+# Fix data types
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df)
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+# Get additional DarwinCore info
+cleanser = datacleansing.taxonomic_cleanser.TaxonomicCleanser(df, tsns_path=f'{source_data_directory}/tsns.parquet')
+df = cleanser.add_taxonomic_info('verbatimIdentification')
+cleanser.get_report()
+
+# Clean up text fields.
+cleaner = datacleansing.text_cleaner.TextCleaner(df)
+df = cleaner.clean_all({'description': note_fields,})
+
+# Create data profiling report
+#profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+#profile.to_file(f"{data_profiling_directory}/{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}')
+
+# Perform manual corrections
+
+
+# one last duplicate removal check
+df = df.drop_duplicates().reset_index(drop=True)
+
+# Run dataset against rules and apply flags and annotations
+evaluator = qckit.dq_evaluator.DQEvaluator("Ruleset.xlsx")
+results = evaluator.evaluate(df,
+  timeseries=False,
+  source_file = filename)
+
+# Attach this dataset's QC results to the shared results_store so the
+# combined acceptance-criteria/rate and RRU tables in section 5 pick it up.
+results_store.add(os.path.splitext(filename)[0], results)
+
+df = results.df_flagged
+
+# Convert everything to strings and add in NA values
+df = datacleansing.data_cleanser.convert_all_to_string(df)
+
+# Final Quick quality check (no fields should have any missing values at this point)
+qckit.data_quality_checker.data_quality_report(df, filename=f"{data_profiling_directory}/{filename}_data_quality_report.txt")
+
+df.to_csv(f'{final_data_directory}/{filename}.csv', index=False)
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+# Update project metadata file.
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="dataProcessingDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Data processing date", 
+    directory=project_data_directory
+)
+```
+
+## 4.3. Legacy PUPS Data
+
+QC conducted:
+
+- Changed the date in dateStatus from 04/06/1000 to 04/06/2000 to match the years in the remaining approval workflow.
+
+- Removed the row where the unitCode was "TEST"
+
+```{python}
+#| label: 3-3-legacy-data
+
+###### parameters for data table go here #######
+filename = 'legacy_data.parquet'
+note_fields = ['remarks','regremarks'] # list as many fields as are relevant. Leave as [''] if none. Field names need to match what they are converted to in camelCase.
+
+###### Data Shaping #########
+
+# read data to dataframe
+# Pesticide Code and Chemical Code are numeric-looking but carry
+# significant leading zeros (e.g. "080301") - read as strings so
+# pandas' automatic type inference doesn't strip them before the
+# DataTypeFixer step even runs.
+df = pd.read_parquet(f'{source_data_directory}/{filename}')
+
+# Delete duplicate rows
+df = df.drop_duplicates().reset_index(drop=True)
+
+# convert column names to camel case
+df = datacleansing.data_cleanser.rename_to_camel_case(df)
+
+# Rename Columns (may need to do some additional edits, but the function will handle most)
+df = df.rename(columns={"ai2Name(s)": "ai1Names",
+                       "ai2Name(s).1": "ai2Names",
+                       "ai3Name(s)": "ai3Names",
+                       "ai4Name(s)": "ai4Names",})
+
+df = df.rename(columns={"amountUsedUom": "amountUsed_UOM",
+                       "actualTreatmentUnitOfMeasurement": "actualTreatment_UOM",
+                       "estimateTreatmentUnitOfMeasurement": "estimateTreatment_UOM",
+                       "correctedUsedUom": "correctedUsed_UOM",
+                       "correctedTreatmentUnitOfMeasurement": "correctedTreatment_UOM",})
+
+# Manually Correct Data
+qckit.manual_corrections.update_cell_value(df, trios=[
+    ("dateStatus", "04/06/1000", "04/06/2000"),
+])
+
+df = df[df["unitCode"].str.strip().str.upper() != "TEST"]
+
+# Fix data types
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df)
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+# Clean up text fields. 
+cleaner = datacleansing.text_cleaner.TextCleaner(df)
+df = cleaner.clean_all({'description': note_fields,})
+
+# Create data profiling report
+#profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+#profile.to_file(f"{data_profiling_directory}/{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}')
+
+# Perform manual corrections
+
+
+# one last duplicate removal check
+df = df.drop_duplicates().reset_index(drop=True)
+
+# Run dataset against rules and apply flags and annotations
+evaluator = qckit.dq_evaluator.DQEvaluator("Ruleset.xlsx")
+results = evaluator.evaluate(df,
+  timeseries=False,
+  source_file = filename)
+
+# Attach this dataset's QC results to the shared results_store so the
+# combined acceptance-criteria/rate and RRU tables in section 5 pick it up.
+results_store.add(os.path.splitext(filename)[0], results)
+
+df = results.df_flagged
+
+# Convert everything to strings and add in NA values
+df = datacleansing.data_cleanser.convert_all_to_string(df)
+
+# Final Quick quality check (no fields should have any missing values at this point)
+qckit.data_quality_checker.data_quality_report(df, filename=f"{data_profiling_directory}/{filename}_data_quality_report.txt")
+
+df.to_csv(f'{final_data_directory}/{filename}.csv', index=False)
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+# Update project metadata file.
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="dataProcessingDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Data processing date", 
+    directory=project_data_directory
+)
+```
+
+## 4.4. BCA - GMO Data
+
+```{python}
+#| label: 4-4-BCA-GMO-data
+
+###### parameters for data table go here #######
+filename = 'BCAGMO_data.parquet'
+note_fields = ['comment','otherApplicationMethodDetails','pestDescription','actionDetails','parkConditions','regionCondtions','wasoConditions','nativeGenusTaxonDetails','invasiveTaxonDetails','useLogComments','categoricalExclusionDetails','biologicalDetails','chemicalDetails','educationalDetails','physicalDetails','preventionDetails'] # list as many fields as are relevant. Leave as [''] if none. Field names need to match what they are converted to in camelCase.
+
+# Rename Columns (may need to do some additional edits, but the function will handle most)
+df = df.rename(columns={"bcScientificAName": "bcaScientificName",
+                        "number": "proposalNumber",
+                       })
+
+df = df.rename(columns={"amountUsedUom": "amountUsed_UOM",
+                       "actualTreatmentUnitOfMeasurement": "actualTreatment_UOM",
+                       "estimateTreatmentUnitOfMeasurement": "estimateTreatment_UOM",
+                       "correctedUsedUom": "correctedUsed_UOM",
+                       "correctedTreatmentUnitOfMeasurement": "correctedTreatment_UOM",})
+
+###### Data Shaping #########
+
+# read data to dataframe
+# Pesticide Code and Chemical Code are numeric-looking but carry
+# significant leading zeros (e.g. "080301") - read as strings so
+# pandas' automatic type inference doesn't strip them before the
+# DataTypeFixer step even runs.
+df = pd.read_parquet(f'{source_data_directory}/{filename}')
+
+# Delete duplicate rows
+df = df.drop_duplicates().reset_index(drop=True)
+
+# convert column names to camel case
+df = datacleansing.data_cleanser.rename_to_camel_case(df)
+
+# Manually Correct Data
+
+
+df = df[df["unitCode"].str.strip().str.upper() != "TEST"]
+
+# Fix data types
+fixer = datacleansing.datatype_fixer.DataTypeFixer(df)
+df = fixer.fix_types(auto_detect=True)
+df.dtypes
+
+# Clean up text fields. 
+cleaner = datacleansing.text_cleaner.TextCleaner(df)
+df = cleaner.clean_all({'description': note_fields,})
+
+# Create data profiling report
+#profile = ProfileReport(df,title=f"{filename} Data Profile Report",progress_bar=False)
+#profile.to_file(f"{data_profiling_directory}/{filename}_data_profiling_report.html")
+
+# write snapshot to qc folder
+df.to_parquet(f'{qc_data_directory}/{filename}', index=False)
+
+###### QC #########
+df = pd.read_parquet(f'{qc_data_directory}/{filename}')
+
+# Perform manual corrections
+
+
+# one last duplicate removal check
+df = df.drop_duplicates().reset_index(drop=True)
+
+# Run dataset against rules and apply flags and annotations
+evaluator = qckit.dq_evaluator.DQEvaluator("Ruleset.xlsx")
+results = evaluator.evaluate(df,
+  timeseries=False,
+  source_file = filename)
+
+# Attach this dataset's QC results to the shared results_store so the
+# combined acceptance-criteria/rate and RRU tables in section 5 pick it up.
+results_store.add(os.path.splitext(filename)[0], results)
+
+df = results.df_flagged
+
+# Convert everything to strings and add in NA values
+df = datacleansing.data_cleanser.convert_all_to_string(df)
+
+# Final Quick quality check (no fields should have any missing values at this point)
+qckit.data_quality_checker.data_quality_report(df, filename=f"{data_profiling_directory}/{filename}_data_quality_report.txt")
+
+df.to_csv(f'{final_data_directory}/{filename}.csv', index=False)
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+# Update project metadata file.
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="dataProcessingDate", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Data processing date", 
+    directory=project_data_directory
+)
+```
+
+# 5. A little file management...
+
+```{python}
+#| label: 5-file-management
+#| echo: false
+
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+src_dir = Path(final_data_directory)
+dst_dir = Path(eml_working_directory)
+dst_dir.mkdir(parents=True, exist_ok=True)  # create dest if it doesn't exist
+
+for file in src_dir.iterdir():
+    if file.is_file():
+        shutil.copy2(file, dst_dir / file.name)
+
+# Persist the accumulated QC results (per-dataset flagged/flags_summary plus
+# combined criteria/acceptance_rate/rru) to disk for later retrieval.
+results_store.save(f'{project_data_directory}/results_store.json')
+```
+
+# 6. Create EML Metadata
+
+## 6.1 Create additional data needed for eml metadata generation
+
+1.  Content units. Cross referenced with the NPS Units database.
+2.  Start date.
+3.  End date.
+
+```{python}
+#| label: create-additional-info-for-eml
+
+# User-provided parameters go here. Add in any fields in any of the data tables containing park units, or dates to be used to get the start/end dates. 
+
+
+park_unit_fields = ['unitCode']
+end_date_fields = ['approvedByDate']
+start_date_fields = ['']
+
+#######
+
+utils.additional_project_metadata.build_project_metadata(
+    park_unit_fields,
+    start_date_fields,
+    end_date_fields,
+    data_directory= final_data_directory,
+    source_directory = source_data_directory,
+    project_directory = project_data_directory
+)
+
+# Remove parks that throw errors during metadata creation
+utils.additional_project_metadata.remove_content_unit("VALR", project_data_directory)
+```
+
+## 6.1 Create the metadata workbook
+
+This creates a blank excel workbook to be filled out before proceeding with metadata creation. Located in the blank_form directory.
+
+```{r}
+#| label: create-metadata-workbook
+#| eval: false
+#| warning: false
+#| include: false
+
+working_folder <- paste0("./",projectMetadata$value[projectMetadata$field == 'eml_working_directory'])
+metadata_template <- "./MetadataTemplate.xlsx"
+metadata_file <- list.files("./filled_form", pattern = "\\.xlsx$", full.names = TRUE)[1]
+data_files <- list.files(working_folder, pattern = "*.csv")
+data_names <- character(length(data_files))
+data_descriptions <- character(length(data_files))
+projectMetadata <-read.csv(paste0(py$project_data_directory,'/project_metadata.csv'),header=TRUE)
+
+#------------------- Toggle different workflows --------------------------------
+
+task     <- "workbook"   # "workbook" | "fix" | "metadata" | "reboot"
+geo_data <- FALSE         # only used when task == "workbook"
+tax_data <- TRUE         # only used when task == "workbook"
+
+run_attribute_gen       <- task == "workbook"
+run_attribute_check     <- task == "workbook"
+run_specific_attr_check <- task == "fix"
+run_delete_catvars      <- task == "fix"
+run_catvar_gen          <- task %in% c("workbook", "fix")
+run_geospatial_gen      <- task == "workbook" && geo_data
+run_taxonomy_gen        <- task == "workbook" && tax_data
+run_txt_to_excel        <- task %in% c("workbook", "fix", "reboot")
+run_excel_to_txt        <- task == "metadata"
+run_eml_creation        <- task == "metadata"
+
+
+#---------------------- Fill these out!-----------------------------------------
+
+# ---- File Name ----
+# This + "_metadata.xml" will be your eventual file name.
+metadata_id             <- projectMetadata$value[projectMetadata$field == 'data_package_file_prefix']
+
+# ---- Package Title ----
+# Needs to be 5 words or more:
+package_title           <- projectMetadata$value[projectMetadata$field == 'data_package_title']
+
+# ---- Data Info ----
+data_type               <- projectMetadata$value[projectMetadata$field == 'data_type']
+# The park units the data was collected at.
+park_units              <- strsplit(projectMetadata$value[projectMetadata$field == 'contentUnits'], ",")[[1]]
+# The unit that produced the data.
+producing_units         <- projectMetadata$value[projectMetadata$field == 'producing_units']
+# Can be "PUBLIC", "FED ONLY", "FEDCON", "DL ONLY", or "NOCON"
+cui_code                <- projectMetadata$value[projectMetadata$field == 'cui_code']
+# Choose from "restricted", "public" or "CC0" (zero)
+int_rights              <- projectMetadata$value[projectMetadata$field == 'int_rights']
+language                <- projectMetadata$value[projectMetadata$field == 'language']
+
+# ---- Taxonomy Info ----
+# The file(s) where scientific names are located.
+data_taxa_tables        <- "species_treated.csv"
+# The column where your scientific names are within the data files.
+data_taxa_fields        <- "scientificName"
+
+# ---- Geospatial Info ----
+# The table with the geographic coordinates.
+#data_coordinates_table  <- "sitelist_data.csv"
+# The columns with the latitude, longitude, and name of that point.
+#data_latitude           <- "latitude"
+#data_longitude          <- "longitude"
+#data_sitename           <- "site"
+
+# ---- Date Info ----
+startdate = projectMetadata$value[projectMetadata$field == 'startDate']
+enddate = projectMetadata$value[projectMetadata$field == 'endDate']
+
+#--------------------- You don't need to edit this next bit --------------------
+data_urls <- c(rep("temporary URL", length(data_files)))
+
+# 01: Creates attribute txt files.
+if (run_attribute_gen) source(file.path("source_code", "01_attribute_generation.R"))
+
+# 02: Checks attribute txt files to make sure classes are correct. A table will
+#     pop up for editing. Valid classes: "numeric", "categorical", "character", "Date"
+if (run_attribute_check) source(file.path("source_code", "02_attribute_check.R"))
+
+# 03: Call up a specific table to recheck its attribute classes.
+if (run_specific_attr_check) source(file.path("source_code", "03_specific_attribute_check.R"))
+
+# 04: Deletes catvar data so you can regenerate it cleanly.
+if (run_delete_catvars) source(file.path("source_code", "04_delete_catvars.R"))
+
+# 05: Creates categorical variable txt files.
+if (run_catvar_gen) source(file.path("source_code", "05_catvar_generation.R"))
+
+# 06: Creates geospatial txt files.
+if (run_geospatial_gen) source(file.path("source_code", "06_geospatial_generation.R"))
+
+# 07: Creates taxonomy txt files. This sometimes takes a while to run.
+#     See script for helpful tips if your taxonomy isn't resolving.
+if (run_taxonomy_gen) source(file.path("source_code", "07_taxonomy_generation.R"))
+lines <- readLines("./data/4_emlworking/taxonomic_coverage.txt")
+lines_filtered <- lines[!grepl("NA$", lines)]
+writeLines(lines_filtered, "./data/4_emlworking/taxonomic_coverage.txt")
+
+# 08: Uses txt files to populate the Excel document.
+if (run_txt_to_excel) source(file.path("source_code", "08_txt_to_excel.R"))
+
+```
+
+## 6.2. Fill in common catvar definitions
+
+Updates some standard fields that might be in the blank form. Just to make life a little easier. Update the code below with the column names for unit code and state code as appropriate.
+
+- States for state codes
+
+- Park names for park unit codes
+
+```{python}
+#| label: 6-2-edit-metadata-workbook
+#| eval: false
+#| include: false
+
+# Fill in park full names for unitCode codes, looked up from units.parquet.
+utils.update_metadata_workbook.update_categorical_definitions(
+    attribute_name="unitCode",
+    workbook_directory="blank_form",
+    source_data_directory=source_data_directory,
+)
+
+# Fill in state names for state codes, looked up from a built-in USPS table.
+utils.update_metadata_workbook.update_state_definitions(
+    attribute_name="stateCode",
+    workbook_directory="blank_form",
+)
+```
+
+## 6.3. Create Draft Metadata
+
+Edit the following code so that it makes sense for your data package. It will then create a draft
+
+```{r}
+#| label: create-draft-metadata
+#| eval: false
+#| warning: false
+#| include: false
+
+working_folder <- paste0("./",projectMetadata$value[projectMetadata$field == 'eml_working_directory'])
+metadata_template <- "./MetadataTemplate.xlsx"
+metadata_file <- list.files("./filled_form", pattern = "\\.xlsx$", full.names = TRUE)[1]
+data_files <- list.files(working_folder, pattern = "*.csv")
+data_names <- character(length(data_files))
+data_descriptions <- character(length(data_files))
+projectMetadata <-read.csv(paste0(py$project_data_directory,'/project_metadata.csv'),header=TRUE)
+
+#------------------- Toggle different workflows --------------------------------
+
+task     <- "metadata"   # "workbook" | "fix" | "metadata" | "reboot"
+geo_data <- FALSE         # only used when task == "workbook"
+tax_data <- TRUE         # only used when task == "workbook"
+
+run_attribute_gen       <- task == "workbook"
+run_attribute_check     <- task == "workbook"
+run_specific_attr_check <- task == "fix"
+run_delete_catvars      <- task == "fix"
+run_catvar_gen          <- task %in% c("workbook", "fix")
+run_geospatial_gen      <- task == "workbook" && geo_data
+run_taxonomy_gen        <- task == "workbook" && tax_data
+run_txt_to_excel        <- task %in% c("workbook", "fix", "reboot")
+run_excel_to_txt        <- task == "metadata"
+run_eml_creation        <- task == "metadata"
+
+
+#---------------------- Fill these out!-----------------------------------------
+
+# ---- File Name ----
+# This + "_metadata.xml" will be your eventual file name.
+metadata_id             <- projectMetadata$value[projectMetadata$field == 'data_package_file_prefix']
+
+# ---- Package Title ----
+# Needs to be 5 words or more:
+package_title           <- projectMetadata$value[projectMetadata$field == 'data_package_title']
+
+# ---- Data Info ----
+data_type               <- projectMetadata$value[projectMetadata$field == 'data_type']
+# The park units the data was collected at.
+park_units              <- strsplit(projectMetadata$value[projectMetadata$field == 'contentUnits'], ",")[[1]]
+# The unit that produced the data.
+producing_units         <- projectMetadata$value[projectMetadata$field == 'producing_units']
+# Can be "PUBLIC", "FED ONLY", "FEDCON", "DL ONLY", or "NOCON"
+cui_code                <- projectMetadata$value[projectMetadata$field == 'cui_code']
+# Choose from "restricted", "public" or "CC0" (zero)
+int_rights              <- projectMetadata$value[projectMetadata$field == 'int_rights']
+language                <- projectMetadata$value[projectMetadata$field == 'language']
+
+# ---- Taxonomy Info ----
+# The file(s) where scientific names are located.
+data_taxa_tables        <- "species_treated.csv"
+# The column where your scientific names are within the data files.
+data_taxa_fields        <- "scientificName"
+
+# ---- Geospatial Info ----
+# The table with the geographic coordinates.
+#data_coordinates_table  <- "sitelist_data.csv"
+# The columns with the latitude, longitude, and name of that point.
+#data_latitude           <- "latitude"
+#data_longitude          <- "longitude"
+#data_sitename           <- "site"
+
+# ---- Date Info ----
+startdate = projectMetadata$value[projectMetadata$field == 'startDate']
+enddate = projectMetadata$value[projectMetadata$field == 'endDate']
+
+# 09: Excel to txt files.
+data_urls <- c(rep("temporary URL", length(data_files)))
+  
+if (run_excel_to_txt) source(file.path("source_code", "09_excel_to_txt.R"))
+
+# 10: Draft EML creation. 
+if (run_eml_creation) source(file.path("source_code", "10_Draft_EML_creation.R"))
+```
+
+## 6.3 DataStore Operations
+
+The following will create a draft DataStore records for your data package, data release report, data processing script, and the associated project. Once they exist later code chunks will add dois to the metadata.
+
+```{python}
+#| label: set-up-draft-datastore-references
+#| eval: false
+#| include: false
+
+#################
+data_package_title = r.package_title
+script_title = f'{data_package_title}: Data Processing Script'
+drr_title = f'{data_package_title}: Data Release Report' 
+
+utils.datastore.generate_draft_reference(
+    reference_type='Datapackage',
+    title=data_package_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='Script',
+    title=script_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='PublishedReport',
+    title=drr_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+
+utils.datastore.generate_draft_reference(
+    reference_type='Project',
+    title=project_title,
+    project_metadata_location=project_data_directory,
+    dev=False,
+)
+```
+
+## 6.4 Create Final Metadata
+
+```{r}
+#| eval: false
+#| warning: false
+#| include: false
+
+working_folder <- "./data/4_emlworking"
+metadata_template <- "./MetadataTemplate.xlsx"
+metadata_file <- list.files("./filled_form", pattern = "\\.xlsx$", full.names = TRUE)[1]
+data_files <- list.files("./data/4_emlworking", pattern = "*.csv")
+data_names <- character(length(data_files))
+data_descriptions <- character(length(data_files))
+projectMetadata <-read.csv(paste0(py$project_data_directory,'/project_metadata.csv'),header=TRUE)
+
+park_units              <- strsplit(projectMetadata$value[projectMetadata$field == 'contentUnits'], ",")[[1]]
+
+projectMetadata <-read.csv(paste0(py$project_data_directory,'/project_metadata.csv'),header=TRUE)
+
+# If you already have a draft reference on DataStore that you want to upload 
+# your data package to (for instance, during peer review you noticed you needed 
+# to make some adjustments), you can add the DOI to metadata without creating a 
+# new draft reference using:
+
+my_metadata <- EMLeditor::set_doi(my_metadata, projectMetadata$value[projectMetadata$field == 'Datapackage'], force=TRUE)
+
+# If you want to add your data package to a project, uncomment and edit the
+# reference code in the following function, where "2318543" is the DataStore
+# Reference id for the Project that the data package should be linked to. Once 
+# the metadata are extracted on DataStore, your data package will automatically 
+# be added to the DataStore project. 
+
+my_metadata <- EMLeditor::set_project(my_metadata, projectMetadata$value[projectMetadata$field == 'project_reference_code'], force=TRUE)
+
+my_metadata <- EMLeditor::set_drr(
+    my_metadata, 
+    projectMetadata$value[projectMetadata$field == 'PublishedReport'],
+    drr_title=projectMetadata$value[projectMetadata$field == 'drr_title'],
+    force=TRUE)
+
+my_metadata <- EMLeditor::set_cui_code(my_metadata, cui_code)
+
+my_metadata <- EMLeditor::set_int_rights(my_metadata, int_rights)
+
+print("Adding parks to the metadata. This could take awhile...")
+
+my_metadata <- EMLeditor::set_content_units(my_metadata,
+                                            park_units)
+
+my_metadata <- EMLeditor::set_producing_units(my_metadata, producing_units)
+
+my_metadata <- EMLeditor::set_language(my_metadata,
+                                       language)
+
+EML::eml_validate(my_metadata)
+
+EMLassemblyline::issues()
+
+# I wanted the xml file to pop up in the main folder, but for DPchecker it needs 
+# to be in the folder with the txt files. So temporarily copying it there just to 
+# run the congruence_checks tool, then deleting it.
+
+# Write to main folder (permanent home).
+xml_main <- paste0(metadata_id, "_metadata.xml")
+EML::write_eml(my_metadata, xml_main)
+
+# Copy to working_folder just for DPchecker.
+xml_working <- file.path(working_folder, paste0(metadata_id, "_metadata.xml"))
+file.copy(xml_main, xml_working, overwrite = TRUE)
+
+# Run checks.
+#DPchecker::run_congruence_checks(directory = working_folder, check_metadata_only = TRUE)
+#DPchecker::run_congruence_checks(directory = working_folder)
+
+# Clean up copy from working_folder.
+file.remove(xml_working)
+
+# 11: Final EML creation. If you are publishing on IRMA, please uncomment 
+#if (run_eml_creation) source(file.path("source_code", "11_Final_EML_creation.R"))
+```
+
+# 7. Stash files
+
+```{python}
+#| label: 7-stash-files
+#| eval: false
+#| include: false
+
+# move metadata file from project root directory to the data package direcotry
+
+metadataFile = r.xml_main
+
+if os.path.exists(metadataFile):
+  os.replace(r.xml_main,f"{dpkg_data_directory}/{r.xml_main}")
+  print(f"Moved: {metadataFile}")
+else:
+    print(f"File not found: {metadataFile}")
+
+# copy data files from working directory to data package directory for upload
+
+source = eml_working_directory
+destination = dpkg_data_directory
+
+files = [os.path.basename(f) for f in glob.glob(os.path.join(source, "*.csv"))]
+
+os.makedirs(destination, exist_ok=True)
+
+for filename in files:
+    src_path = os.path.join(source, filename)
+    dst_path = os.path.join(destination, filename)
+
+    if os.path.exists(src_path):
+        shutil.copy(src_path, dst_path)
+        print(f"Copied: {filename}")
+    else:
+        print(f"Not found, skipping: {filename}")
+```
+
+# 8. Create Data Release Report from the EML metadata and data quality evaluation results
+
+```{python}
+#| label: 8-create-drr
+#| eval: false
+#| include: false
+
+# find the metadata xml file in the upload folder by wildcard, rather
+# than relying on the r.xml_main value being available
+xml_matches = glob.glob(f'{dpkg_data_directory}/*.xml')
+if not xml_matches:
+    raise FileNotFoundError("No .xml file found in data_package_for_uploading")
+xml_main = xml_matches[0]
+
+#Create html version of metadata
+utils.create_drr.run(
+    xml_main,
+    qc_data_directory=project_data_directory,   # holds results_store.json
+    metadata_directory=project_data_directory,  # holds project_metadata.csv
+    output_directory=dpkg_data_directory,
+    filename_prefix=data_package_file_prefix,
+)
+```

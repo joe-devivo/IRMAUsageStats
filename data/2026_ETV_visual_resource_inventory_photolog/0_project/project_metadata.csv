@@ -1,0 +1,38 @@
+field,value,description,data package
+project_data_directory,data/2026_ETV_visual_resource_inventory_photolog/0_project,project data directory,2026_ETV_visual_resource_inventory_photolog
+source_data_directory,data/2026_ETV_visual_resource_inventory_photolog/1_source,source data directory,2026_ETV_visual_resource_inventory_photolog
+qc_data_directory,data/2026_ETV_visual_resource_inventory_photolog/2_qcready,QC data directory,2026_ETV_visual_resource_inventory_photolog
+final_data_directory,data/2026_ETV_visual_resource_inventory_photolog/3_analysisready,final data directory,2026_ETV_visual_resource_inventory_photolog
+eml_working_directory,data/2026_ETV_visual_resource_inventory_photolog/4_emlworking,eml working directory,2026_ETV_visual_resource_inventory_photolog
+dpkg_data_directory,data/2026_ETV_visual_resource_inventory_photolog/5_datapackagefiles,data package directory,2026_ETV_visual_resource_inventory_photolog
+data_profiling_directory,data/2026_ETV_visual_resource_inventory_photolog/2_qcready/dataprofiling,data profiling report directory,2026_ETV_visual_resource_inventory_photolog
+project_metadata_path,data/2026_ETV_visual_resource_inventory_photolog/0_project/project_metadata.csv,project metadata file location,2026_ETV_visual_resource_inventory_photolog
+project_title,National Park Service Visual Resource Inventories,Project Title,2026_ETV_visual_resource_inventory_photolog
+data_package_title,"Photo log data from the NPS Enjoy the View program, May 2014 through September 2026",Data Package Title,2026_ETV_visual_resource_inventory_photolog
+producing_units,ARD,Producing Units,2026_ETV_visual_resource_inventory_photolog
+startDate,2014-05-20,Start date of the period of record,2026_ETV_visual_resource_inventory_photolog
+endDate,2026-09-30,End date of the period of record,2026_ETV_visual_resource_inventory_photolog
+data_package_file_prefix,2026_ETV_visual_resource_inventory_photolog,Data Package File Prefix,2026_ETV_visual_resource_inventory_photolog
+cui_code,FEDCON,CUI Code,2026_ETV_visual_resource_inventory_photolog
+int_rights,restricted,Intellectual Rights,2026_ETV_visual_resource_inventory_photolog
+language,English,Language,2026_ETV_visual_resource_inventory_photolog
+data_type,ongoing,Data Type,2026_ETV_visual_resource_inventory_photolog
+script_title,"Photo log data from the NPS Enjoy the View program, May 2014 through September 2026: Data Processing Script",Script DataStore Reference Title,2026_ETV_visual_resource_inventory_photolog
+drr_title,"Photo log data from the NPS Enjoy the View program, May 2014 through September 2026: Data Release Report",Data Release Report DataStore Reference Title,2026_ETV_visual_resource_inventory_photolog
+project_reference_code,2316923,reference code for the associated project,2026_ETV_visual_resource_inventory_photolog
+abstract,"This data package contains photographic data collected during visual resources inventories conducted at National Park Service (NPS) units as part of the NPS Enjoy the View program. The program collects geospatially referenced photographs to document existing visual conditions, support visual resource management, and provide a visual record of viewpoints and surrounding landscapes.
+
+The photo data package includes logs and metadata associated with digital images collected during visual resource inventories conducted between "", data_package_start_date, "" and "", data_package_end_date, "", using standardized field methods. The data describe photographic attributes such as photo attribution, sequencing, panorama and stitching information, and other image-specific notes, and are intended to be used in conjunction with related geographic location data and view-level inventory datasets available to internal NPS staff.
+
+Data from the Enjoy the View program support park planning, resource condition assessments, and visual resource management. The package is updated periodically and may not include the most recent inventory results. For general background on the visual resources inventory, visit the NPS Inventory & Mapping - Scenic Views web page at https://www.nps.gov/subjects/scenicviews/inventory-and-mapping.htm.",Data package abstract; used in place of the metadata workbook's abstract,2026_ETV_visual_resource_inventory_photolog
+UNITS_Access_Date,2026-11-18,Date units data were accessed from the NPS IRMA Units database,2026_ETV_visual_resource_inventory_photolog
+FileManager_Access_Date,2026-11-18,Date File Manager data were accessed from IRMA,2026_ETV_visual_resource_inventory_photolog
+ETV_Access_Date,2026-11-18,Date ETV data were retrieved from the NPS IRMA ETV database,2026_ETV_visual_resource_inventory_photolog
+dataProcessingDate,2026-11-18,Data processing date,2026_ETV_visual_resource_inventory_photolog
+contentUnits,"APPA,ARCH,ARPO,ASIS,AZRU,BADL,CANY,CARE,CATO,CAVO,CEBE,CHAT,CHCU,CUVA,DENA,DEVA,DEWA,DINO,EFMO,FOLA,GAAR,GLAC,GRBA,GRCA,GRPO,HAFE,JOTR,KAHO,KAWW,LECL,MIIN,MNRR,MOJA,MONO,MORU,ORPI,PARA,PEFO,PINN,PIPE,PIRO,PUHO,REDW,SAGU,SCBL,SHEN,TUSK,WABA",Park units where data in this data package were collected,2026_ETV_visual_resource_inventory_photolog
+file_names,Photo_Log.csv,"Data package file names, in data_files order (pipe-delimited)",2026_ETV_visual_resource_inventory_photolog
+data_names,Photo Log Data,"Data table names, in the same order as file_names (pipe-delimited)",2026_ETV_visual_resource_inventory_photolog
+data_descriptions,Digital Photo Metadata from Visual Resource Inventories,"Data table descriptions, in the same order as file_names (pipe-delimited)",2026_ETV_visual_resource_inventory_photolog
+data_package_reference_code,2321102,reference code for the data package,2026_ETV_visual_resource_inventory_photolog
+drr_reference_code,2321103,reference code for the data release report,2026_ETV_visual_resource_inventory_photolog
+script_reference_code,2321636,reference code for the data processing script,2026_ETV_visual_resource_inventory_photolog

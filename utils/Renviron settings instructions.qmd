@@ -1,0 +1,179 @@
+---
+title: "Renviron Instructions"
+format: html
+editor: visual
+---
+
+# Instructions for setting up your .Renviron to Access IRMA Databases via SQL
+
+The following instructions will help you set up your RStudio environment to be able to query IRMA databases without including IP addresses or connection settings in your code. This will allow you to query databases using eithe R or Python within the RStudio IDE for any/all projects. Note that you'll need read access to the databases to do so.
+
+## .Renviron file
+
+1.  in an R console, run usethis::edit_r_environ() to open the user-level .Renvrion file.
+
+2.  Add the following (modify based on the database you're trying to connect to (server name has been removed for security reasons):
+
+    ```         
+    # IRMA Unit
+    IRMA_UNIT_DRIVER={ODBC Driver 17 for SQL Server} 
+    IRMA_UNIT_SERVER=<server>\\IRMA 
+    IRMA_UNIT_NAME=Unit 
+    IRMA_UNIT_TRUSTED_CONNECTION=yes 
+    IRMA_UNIT_ENCODING=iso-8859-1 
+    IRMA_UNIT_PORT=1433
+    ```
+
+3.  Add other blocks as necessary for databases you need access to:
+
+    | Database                            | IRMA\_\<name\>\_Name |
+    |-------------------------------------|----------------------|
+    | File manager                        | Filemanager          |
+    | DataStore                           | DataStore            |
+    | Enjoy the View                      | ETV                  |
+    | Evidence                            | Evidence             |
+    | NPSpecies                           | NPSpecies            |
+    | NSNSD Acoustics Deployment Metadata | NSNSD_Acoustic       |
+    | RPRS                                | RPRS                 |
+    | STAR                                | STAR                 |
+    | Visitor Use Statistics              | Stats                |
+    | Taxonomy                            | Taxonomy             |
+    | NPS Units                           | Unit                 |
+    | WHMMO                               | WHMMO                |
+
+4.  Save and restart R for the settings to load.
+
+5.  A complete .Renviron file is [here](https://github.com/joe-devivo/scratchpad/blob/main/.Renviron) if you just want to copy and paste. Having extra connections won't hurt, they just won't work unless you have the necessary permissions.
+
+## Functions
+
+### Python
+
+```{python}
+import os
+import urllib.parse
+import pyodbc
+from sqlalchemy import create_engine, text
+
+def get_db_config(prefix):
+    return {
+        "Driver":             os.environ[f"{prefix}_DRIVER"],
+        "Server":             os.environ[f"{prefix}_SERVER"],
+        "Database":           os.environ[f"{prefix}_NAME"],
+        "Trusted_Connection": os.environ[f"{prefix}_TRUSTED_CONNECTION"],
+        "encoding":           os.environ[f"{prefix}_ENCODING"],
+        "Port":               os.environ[f"{prefix}_PORT"],
+    }
+
+def build_connection_string(config):
+    return ";".join(f"{k}={v}" for k, v in config.items()) + ";"
+
+def get_engine(prefix):
+    cfg = get_db_config(prefix)
+    conn_str = build_connection_string(cfg)
+    # URL-encode the pyodbc connection string for SQLAlchemy
+    conn_url = f"mssql+pyodbc:///?odbc_connect={urllib.parse.quote_plus(conn_str)}"
+    return create_engine(conn_url)
+
+# Create engine
+engine = get_engine("UNITS")
+```
+
+### R
+
+```{r}
+library(DBI)
+library(odbc)
+
+get_db_config <- function(prefix) {
+  list(
+    driver             = Sys.getenv(paste0(prefix, "_DRIVER")),
+    server             = Sys.getenv(paste0(prefix, "_SERVER")),
+    database           = Sys.getenv(paste0(prefix, "_NAME")),
+    trusted_connection = Sys.getenv(paste0(prefix, "_TRUSTED_CONNECTION")),
+    encoding           = Sys.getenv(paste0(prefix, "_ENCODING")),
+    port               = as.integer(Sys.getenv(paste0(prefix, "_PORT")))
+  )
+}
+
+get_connection <- function(prefix) {
+  cfg <- get_db_config(prefix)
+  DBI::dbConnect(
+    odbc::odbc(),
+    Driver             = cfg$driver,
+    Server             = cfg$server,
+    Database           = cfg$database,
+    Trusted_Connection = cfg$trusted_connection,
+    Encoding           = cfg$encoding,
+    Port               = cfg$port
+  )
+}
+```
+
+## Usage Examples
+
+### Python
+
+```{python}
+import pandas as pd
+
+# --- Read a table into a dataframe ---
+df = pd.read_sql_table("your_table_name", engine)
+
+engine.dispose()
+
+# --- Run a custom query into a dataframe ---
+df = pd.read_sql("SELECT * FROM your_table WHERE column = 'value'", engine)
+
+engine.dispose()
+
+# --- Use SQLAlchemy's own text() for queries ---
+with engine.connect() as conn:
+    result = conn.execute(text("SELECT * FROM your_table"))
+    rows = result.fetchall()
+    
+engine.dispose()
+
+# --- Multiple databases: just call get_engine() with a different prefix ---
+engine_units = get_engine("UNITS")
+engine_sites = get_engine("SITES")
+
+df_units = pd.read_sql("SELECT * FROM units_table", engine_units)
+df_sites = pd.read_sql("SELECT * FROM sites_table", engine_sites)
+
+engine_units.dispose()
+engine_sites.dispose()
+```
+
+### R
+
+```{r}
+# --- Connect ---
+con_units <- get_connection("UNITS")
+con_sites <- get_connection("SITES")
+
+# --- List available tables ---
+DBI::dbListTables(con_units)
+
+# --- Read a full table into a dataframe ---
+df <- DBI::dbReadTable(con_units, "your_table_name")
+
+# --- Run a custom query ---
+df <- DBI::dbGetQuery(con_units, "SELECT * FROM your_table WHERE column = 'value'")
+
+# --- Tidyverse-style with dplyr (lazy evaluation — query runs on the server) ---
+library(dplyr)
+
+tbl(con_units, "your_table_name") |>
+  filter(column == "value") |>
+  select(col_a, col_b, col_c) |>
+  collect()                          # collect() pulls results into local dataframe
+
+# --- Multiple databases ---
+df_units <- DBI::dbGetQuery(con_units, "SELECT * FROM units_table")
+df_sites <- DBI::dbGetQuery(con_sites, "SELECT * FROM sites_table")
+
+# --- Always close connections when done ---
+DBI::dbDisconnect(con_units)
+DBI::dbDisconnect(con_sites)
+```
