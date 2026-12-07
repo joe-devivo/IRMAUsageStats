@@ -1,0 +1,655 @@
+---
+title: "Usage Analysis of the IRMA Evidence Application"
+format:
+  html:
+    embed-resources: true   # put figures, CSS and scripts inside the one HTML file
+editor: visual
+engine: knitr
+---
+
+This analysis uses Evidence's audit log to describe how the IRMA Evidence application has been used from May 2011 through December 1, 2026. The audit log holds about 690,000 records, one for each saved change, made by 139 users. Evidence has always had a small user base, 15 to 33 people a year, but its activity has changed sharply over time. Nearly 90% of all changes were made from 2013 to 2016, during a period of heavy data entry. Since 2019, Evidence has had only 850 to 6,100 changes a year, mostly creating and updating observations along with their evidence attributes and contact agreements. Throughout, the work has been concentrated in very few people: one user, Alison Loar, made 63% of all changes, and in the last five years three users made 78% of them, with Evan Raskin the only sustained, high-volume user. Evidence remains in steady but light use, and its activity depends on a handful of individuals.
+
+```{python}
+#| label: 1-1-python-environment-setup
+#| include: false
+
+# standard packages that tend to be needed. Delete any that aren't or add more as appropriate.
+import pandas as pd
+import os
+from ydata_profiling import ProfileReport
+from datetime import date
+import shutil
+import glob
+from pathlib import Path
+
+# specific for taxonomy
+from urllib.request import urlretrieve
+import zipfile
+import sqlite3
+
+# import data cleansing & qc scripts
+import datacleansing
+import qckit
+import utils
+
+# Set pandas display options3
+pd.set_option('display.max_rows', 100)  # Maximum rows to display
+pd.set_option('display.max_columns', 20)  # Maximum columns to display
+pd.set_option('display.float_format', '{:.2f}'.format)  # Format for floats
+pd.set_option('display.colheader_justify', 'center')  # Align column headers
+
+```
+
+```{python}
+#| label: 2-1-project-information
+#| include: false
+
+qmd_file = 'Evidence Usage Stats.qmd' # this file's name; update it if you rename the file
+project_title = 'IRMA Usage Statistics'
+data_package_title = '2026 Evidence Usage Statistics'
+data_package_file_prefix = "2026_Evidence_Usage_Statistics"
+project_reference_code = '' # leave as '' if you will be creating it later this from a data field
+script_reference_code = '' # leave as '' if you will be creating it later this from a data field
+producing_units = ['NRSS']
+cui_code = 'Public'
+int_rights = 'public' # choose from "restricted", "public" or "CC0" (zero)
+language = 'English'
+data_type = 'complete' # Can be "ongoing" or "complete"
+
+# Temporal coverage (optional)
+data_package_start_date = '' # leave as '' if you will be pulling this from a data field
+data_package_end_date = '' # leave as '' if you will be pulling this from a data field
+
+# Fields used to build the metadata (section 6). Use [] or '' when the data package has none.
+park_unit_fields  = ['']        # park unit codes: content units, and park names filled in as their definitions
+state_code_fields = ['']       # two-letter state codes: state names filled in as their definitions
+start_date_fields = []                  # earliest date sets the start date (if data_package_start_date is '')
+end_date_fields   = ['']  # latest date sets the end date (if data_package_end_date is '')
+
+# Taxonomic coverage: data files with scientific names, and the field holding them ([] = none)
+taxonomy_tables = []
+taxonomy_field  = []
+
+# Geographic coverage: data file with point coordinates ('' = none), and its fields
+geography_table  = ''
+geography_fields = {'latitude': 'latitude', 'longitude': 'longitude', 'site': 'siteCode'}
+
+# Data files. file_name is the source file in 1_source (.parquet or .csv); the analysis-ready table is
+# always written as <stem>.csv. One processing section is added to section 4 for each file stem that
+# doesn't already have one (so 'Sites.csv' is covered by a section that reads 'Sites.parquet').
+data_files = [
+    {'file_name': 'audit_log.parquet',    'data_name': 'Evidence Usage Audit Log, 2011-Present', 'data_description': 'Audit records from the IRMA Evidence application'},
+    {'file_name': 'users.parquet',    'data_name': 'Evidence User History, 2011-Present', 'data_description': 'User history from the IRMA Evidence application'},
+]
+
+# Abstract (optional). It's set last so it can use the settings above, e.g.
+#   abstract = f'''... from {data_package_start_date} through {data_package_end_date}.'''
+# When set, it is used as the metadata abstract (section 6.4) in place of the abstract sheet in the
+# metadata workbook. Leave it as '' to use the workbook's abstract instead.
+abstract = ''
+
+###################### Do not edit below ###############
+
+# Create directory structure, copy the QC ruleset template to 0_project/QCRuleset.xlsx (if not already there), and write project metadata; exposes the directory variables, project_metadata, and results_store
+project = utils.general_utilities.write_project_metadata(project_title, data_package_title, data_package_file_prefix, project_reference_code, producing_units, cui_code, int_rights, language, data_type, data_package_start_date, data_package_end_date, script_reference_code,
+                                                         taxonomy_tables=taxonomy_tables, taxonomy_field=taxonomy_field,
+                                                         geography_table=geography_table, geography_fields=geography_fields,
+                                                         abstract=abstract)
+globals().update(project)
+
+# Add a section 4 data processing section for any new data files (save this file first; reload it afterwards)
+utils.general_utilities.add_data_processing_sections(qmd_file, data_files, section_prefix="4",
+                                                     source_data_directory=source_data_directory)
+
+#utils.general_utilities.delete_project_directories("DataPackageFilePrefix", include_project=True)
+
+```
+
+```{python}
+#| label: 3-pull-data-IRMA
+#| eval: false
+#| include: false
+
+#### PULLING DATA FROM IRMA (Evidence) ####
+
+# NOTE: IRMA data are only available to NPS users with read access to the relevant databases who are on the network. For the IRMA queries to work, you will need to update your .Renviron file with connection settings (this will only work for internal NPS staff with appropriate permissions). Instructions are at https://github.com/joe-devivo/scratchpad/blob/main/Renviron%20settings%20instructions.qmd. 
+
+engine_irma_npspecies = utils.general_utilities.get_engine("IRMA_Evidence")
+
+SQL_audit_log = """
+SELECT TOP (100) PERCENT Id, AuditType, TargetId, TargetType, AuditStart, AuditDetail, UserId
+FROM   dbo.Audit
+ORDER BY Id;
+"""
+
+SQL_users = """
+SELECT UserId, UserCode, LastName, FirstName, Email
+FROM   dbo.Users;
+"""
+
+audit_log = pd.read_sql(SQL_audit_log, engine_irma_npspecies)
+users = pd.read_sql(SQL_users, engine_irma_npspecies)
+
+engine_irma_npspecies.dispose()
+
+# Write data frames to parquet files
+audit_log.to_parquet(f'{source_data_directory}/audit_log.parquet', index=False)
+users.to_parquet(f'{source_data_directory}/users.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="PUPS_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date data were accessed from the NPS IRMA Evidence database", 
+    directory=project_data_directory
+)
+```
+
+<!-- BEGIN DATA PROCESSING SECTIONS -->
+
+```{python}
+#| label: 4-1-audit-log
+#| eval: false
+#| include: false
+
+filename = 'audit_log.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  False,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+```{python}
+#| label: 4-2-users
+#| eval: false
+#| include: false
+
+filename = 'users.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+<!-- END DATA PROCESSING SECTIONS -->
+
+```{python}
+#| label: 5-file-management
+#| echo: false
+
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+src_dir = Path(final_data_directory)
+dst_dir = Path(eml_working_directory)
+dst_dir.mkdir(parents=True, exist_ok=True)  # create dest if it doesn't exist
+
+for file in src_dir.iterdir():
+    if file.is_file():
+        _hide = shutil.copy2(file, dst_dir / file.name)   # assign the returned path so it isn't printed
+
+# Persist the accumulated QC results (per-dataset flagged/flags_summary plus
+# combined criteria/acceptance_rate/rru) to disk for later retrieval.
+results_store.save(f'{project_data_directory}/results_store.json')
+```
+
+```{python}
+#| label: 5-1-export-reproducible-script
+#| eval: false
+#| include: false
+
+utils.reproducible_script.export(qmd_file, project)
+```
+
+# Analysis of Data
+
+Evidence is used by a small, steady group of people, but the volume of changes they make has fallen sharply since its 2013–2016 peak, and nearly all of the work has come from a handful of users. The sections below show this in four steps: users per year, audit records per year, the types of actions taken in the last five years, and who the major users have been.
+
+```{python}
+#| label: data-analysis
+#| echo: false
+
+# Combine data into one analysis ready table: audit records joined to the user who made them
+audit_log = pd.read_csv(f'{final_data_directory}/audit_log.csv', low_memory=False, dtype={'userId': str})
+users = pd.read_csv(f'{final_data_directory}/users.csv', dtype={'userId': str})
+
+# audit_log.userId holds the user's login (e.g. 'ALoar@nps.gov'), which matches users.userCode, not
+# users.userId. Some logins lack the '@nps.gov' domain (e.g. 'ALoar'), and a few 2011 records hold a
+# number that matches no user. Build a lower-case join key, adding '@nps.gov' to bare logins.
+def login_key(s):
+    s = s.str.strip().str.lower()
+    bare = s.notna() & ~s.str.contains('@', na=False) & ~s.str.fullmatch(r'\d+', na=False)
+    return s.mask(bare, s + '@nps.gov')
+
+audit_log['userKey'] = login_key(audit_log['userId'])
+users['userKey'] = login_key(users['userCode'])
+users = users.rename(columns={'userId': 'userRecordId'})   # the users table's own numeric id
+
+# Left join keeps every audit record, including those with no matching user;
+# validate='many_to_one' raises an error if a login appears more than once in users
+ard = audit_log.merge(users, on='userKey', how='left', validate='many_to_one')
+
+# Keep the normalized login as the one identifier for each user (it covers users missing from the users table)
+ard = ard.rename(columns={'userKey': 'userLogin'})
+ard['auditStart'] = pd.to_datetime(ard['auditStart'])
+ard['year'] = ard['auditStart'].dt.year
+
+# Display name for each user: 'First Last' from the users table, or the login for users not in it
+ard['userName'] = ((ard['firstName'].fillna('') + ' ' + ard['lastName'].fillna('')).str.strip()
+                   .replace('', pd.NA).fillna(ard['userLogin']))
+
+# Show a formatted table (pandas Styler). Positron and Jupyter display it directly; when the
+# document is rendered (knitr), write it out as HTML, which needs '#| output: asis' on the chunk.
+def show_table(sty):
+    try:
+        get_ipython
+    except NameError:
+        print(sty.to_html())
+    else:
+        from IPython.display import display
+        display(sty)
+```
+
+## Distinct users per year
+
+How many people used Evidence each year? A user is counted in a year if they made at least one audited change in Evidence that year. Users are identified by their login (e.g. `ALoar@nps.gov`), so people who are no longer in the Evidence users table are still counted.
+
+Evidence has had a small user base: between 15 and 33 people in each full year since 2011. Use peaked at 33 users in 2015 and 31 in 2016, then fell to 15 to 23 a year from 2017 onward. The 2026 count of 13 covers only part of the year, through December 1.
+
+Some 2011 audit records identify the user by a number rather than a login. Each of these numbers is counted as a separate user, so the 2011 count may be slightly high if any of them belong to someone who also appears by login.
+
+```{python}
+#| label: analysis-distinct-users-per-year
+#| echo: false
+
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+
+# Distinct users (by normalized login) with at least one audit record in each year
+users_per_year = (ard.dropna(subset=['userLogin'])
+                     .groupby('year')['userLogin'].nunique()
+                     .rename('distinctUsers')
+                     .reset_index())
+
+last_date = ard['auditStart'].max()
+
+fig, ax = plt.subplots(figsize=(9, 4.5))
+bars = ax.bar(users_per_year['year'], users_per_year['distinctUsers'], width=0.6, color='#257de0', zorder=2)
+_hide = ax.bar_label(bars, padding=3, color='#191919', fontsize=9)
+ax.margins(y=0.12)   # headroom so the tallest bar's label clears the title
+
+_hide = ax.set_title('Distinct Evidence users per year', loc='left', color='#191919', fontsize=13)
+_hide = ax.set_xticks(users_per_year['year'])
+ax.tick_params(colors='#666666', length=0)
+ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f'{v:,.0f}'))
+ax.grid(axis='y', color='#e5e5e5', linewidth=1, zorder=0)
+for side in ['top', 'right', 'left']:
+    ax.spines[side].set_visible(False)
+ax.spines['bottom'].set_color('#cccccc')
+_hide = fig.text(0.01, 0.01, f'Users with at least one audit record. {last_date.year} is partial (through {last_date:%b %d, %Y}).',
+         color='#666666', fontsize=8)
+fig.tight_layout(rect=(0, 0.03, 1, 1))
+plt.show()
+```
+
+## Audit records per year
+
+How much work was done in Evidence each year? Each audit record is one audited change, such as creating or updating an observation or editing evidence attributes, so the number of records per year measures the volume of editing.
+
+Editing was concentrated in a few years. 2013 to 2016 account for about 600,000 of the 690,000 records (87%), peaking at 202,000 in 2016. Most of that work was done by one user, `ALoar@nps.gov`, who made 87% of the 2016 records. Volume dropped sharply after 2018: from 2019 onward, Evidence has had 850 to 6,100 records a year. The 2026 count of 2,182 covers only part of the year, through December 1.
+
+Taken with the users per year above: the number of users has stayed between 15 and 23 a year since 2017, but those users have made far fewer changes since 2019.
+
+```{python}
+#| label: analysis-audit-records-per-year
+#| echo: false
+
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+
+# Number of audit records (audited changes) in each year
+records_per_year = (ard.groupby('year').size()
+                       .rename('auditRecords')
+                       .reset_index())
+
+def compact(v):
+    return f'{v:,.0f}' if v < 10000 else f'{v / 1000:,.0f}K'   # in full under 10,000, e.g. 6,070; 52K above
+
+last_date = ard['auditStart'].max()
+
+fig, ax = plt.subplots(figsize=(9, 4.5))
+bars = ax.bar(records_per_year['year'], records_per_year['auditRecords'], width=0.6, color='#257de0', zorder=2)
+_hide = ax.bar_label(bars, labels=[compact(v) for v in records_per_year['auditRecords']], padding=3, color='#191919', fontsize=9)
+ax.margins(y=0.12)   # headroom so the tallest bar's label clears the title
+
+_hide = ax.set_title('Evidence audit records per year', loc='left', color='#191919', fontsize=13)
+_hide = ax.set_xticks(records_per_year['year'])
+ax.tick_params(colors='#666666', length=0)
+ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: compact(v)))
+ax.grid(axis='y', color='#e5e5e5', linewidth=1, zorder=0)
+for side in ['top', 'right', 'left']:
+    ax.spines[side].set_visible(False)
+ax.spines['bottom'].set_color('#cccccc')
+_hide = fig.text(0.01, 0.01, f'Each audit record is one audited change in Evidence. {last_date.year} is partial (through {last_date:%b %d, %Y}).',
+         color='#666666', fontsize=8)
+fig.tight_layout(rect=(0, 0.03, 1, 1))
+plt.show()
+```
+
+## Types of actions in the last five years
+
+What kinds of changes have users made recently? The table counts audit records in each of the last five years by type of action.
+
+Three types of action make up 91% of recent activity: creating or updating contact agreements, updating evidence attributes, and creating or updating observations. Their counts rise and fall together, which suggests they are usually saved together when an observation is entered or edited. All three jumped in 2024, when one user, `rsultzman@nps.gov`, made about two-thirds of that year's records. Changes to vouchers and repositories are much less common, though both peaked in 2025. Notes are rarely added. The 2026 counts cover only part of the year, through December 1.
+
+```{python}
+#| label: analysis-action-types-last-five-years
+#| echo: false
+#| output: asis
+
+import re
+
+# Audit records in the last five years with data, by action type (auditType)
+last_years = sorted(ard['year'].unique())[-5:]
+recent = ard[ard['year'].isin(last_years)].copy()
+
+# Make the action names readable: 'CreateOrUpdateContactAgreement' -> 'Create or update contact agreement'
+recent['action'] = recent['auditType'].map(lambda s: re.sub(r'(?<!^)(?=[A-Z])', ' ', s).capitalize())
+
+action_types = pd.crosstab(recent['action'], recent['year'], margins=True, margins_name='Total')
+action_types = pd.concat([action_types.drop(index='Total').sort_values('Total', ascending=False),
+                          action_types.loc[['Total']]])
+action_types.index.name = 'Action'
+action_types.columns.name = None
+action_types.columns = [str(c) for c in action_types.columns]
+
+last_date = ard['auditStart'].max()
+show_table(action_types.style
+    .format('{:,}')
+    .set_caption(f'Audit records by action type, {last_years[0]}–{last_years[-1]}. '
+                 f'{last_date.year} is partial (through {last_date:%b %d, %Y}).')
+    .set_table_styles([{'selector': 'td, th', 'props': 'padding: 2px 10px;'},
+                       {'selector': 'td', 'props': 'text-align: right;'}])
+    .set_properties(subset=pd.IndexSlice['Total', :], **{'font-weight': 'bold'})
+    .set_properties(subset=['Total'], **{'font-weight': 'bold'}))
+```
+
+## Major users
+
+Who does the work in Evidence, and how has that changed? The tables below rank users by their number of audit records: since 2011, in each year, and in the last five years.
+
+**A handful of people account for nearly all the activity.** Of the 139 users who have made changes in Evidence since 2011, one, Alison Loar, made 63% of all audit records. The top three users (Alison Loar, Katherine Beirne and `kbeaupre@nps.gov`) made 80%. The top ten made 95%; the other 129 users together made 5%.
+
+**How this has changed over time:**
+
+- **2011–2012:** a small start, led by `jkeefer@nps.gov` and Geoffrey Sanders, with a few thousand records a year.
+- **2013–2018:** the years of heavy data entry. Alison Loar was the top user in five of these six years, joined each year by one or two other high-volume contributors, most of whom were active for only a year or two: `kbeaupre@nps.gov` (55,000 records, all in 2013), Elizabeth Edson (2014), Katherine Beirne (2015), Nathan Finney (2016) and Kendra Straub (2018).
+- **2019 onward:** low volume, and the users who remain each make far fewer changes. Evan Raskin has been the top user in six of the last seven years, and is one of only three people (with Alison Loar and Whitney Granger) who have made changes in 14 of the 16 years.
+
+**The last five years (2022–2026):** 44 people made changes, but three of them made 78% of the records:
+
+- **Evan Raskin (40%)** is the one consistently active, high-volume user, and the top user every year except 2024.
+- **Rachael Sultzman (31%)** made almost all of these records in a single year, 2024, which accounts for that year's spike.
+- **Todd Stefanic (7%)** has been active every year, most heavily in 2025.
+
+Most other recent users made a few hundred records or fewer, often all in one year. Alison Loar, the dominant user overall, has made only 262 records since 2022.
+
+**Evaluation:** Evidence's activity depends on very few people. The big peaks in its history (2013, 2015, 2016 and 2024) each came largely from one or two people working on a specific effort, not from broader use. Today Evan Raskin is effectively the system's only sustained, high-volume user, which makes continued activity in Evidence vulnerable to a change in one person's role. Note that audit records count saved changes, not time or effort: a bulk edit or import can create many records at once, so record counts are best read as a relative measure of activity.
+
+### Top users since 2011
+
+```{python}
+#| label: analysis-major-users-all-time
+#| echo: false
+#| output: asis
+
+# Shared look for the tables in this section
+def style_table(df, caption, formats, bold_row=None):
+    sty = (df.style
+             .format(formats, na_rep='')
+             .set_caption(caption)
+             .set_table_styles([{'selector': 'td, th', 'props': 'padding: 2px 10px;'},
+                                {'selector': 'td', 'props': 'text-align: right;'}]))
+    if bold_row is not None:
+        sty = sty.set_properties(subset=pd.IndexSlice[bold_row, :], **{'font-weight': 'bold'})
+    show_table(sty)
+
+n_top = 10
+
+# Records, share of all records, and years active for each user
+by_user = (ard.dropna(subset=['userLogin'])
+              .groupby('userName')
+              .agg(records=('id', 'size'), firstYear=('year', 'min'),
+                   lastYear=('year', 'max'), yearsActive=('year', 'nunique'))
+              .sort_values('records', ascending=False))
+total_records = by_user['records'].sum()   # leaves out the few records with no user
+by_user['share'] = by_user['records'] / total_records
+
+top_all = by_user.head(n_top).copy()
+others = by_user.iloc[n_top:]
+top_all.loc[f'All other users ({len(others)})', ['records', 'share']] = [others['records'].sum(), others['records'].sum() / total_records]
+top_all.loc['Total', ['records', 'share']] = [total_records, 1.0]
+
+top_all = top_all[['records', 'share', 'firstYear', 'lastYear', 'yearsActive']]
+top_all.columns = ['Records', 'Share of records', 'First year', 'Last year', 'Years active']
+top_all.index.name = 'User'
+
+style_table(top_all,
+            f'The {n_top} users with the most audit records, {ard["year"].min()}–{ard["year"].max()} '
+            f'({len(by_user)} users in all). {len(ard) - total_records:,} records with no user are left out.',
+            {'Records': '{:,.0f}', 'Share of records': '{:.1%}', 'First year': '{:.0f}',
+             'Last year': '{:.0f}', 'Years active': '{:.0f}'},
+            bold_row='Total')
+```
+
+### Top users each year
+
+```{python}
+#| label: analysis-top-users-by-year
+#| echo: false
+#| output: asis
+
+# For each year: how many users were active, and the two users with the most records
+year_user = (ard.dropna(subset=['userLogin'])
+                .groupby(['year', 'userName']).size().rename('records').reset_index()
+                .sort_values(['year', 'records'], ascending=[True, False]))
+year_total = ard.groupby('year').size()
+
+def nth_user(n):
+    """'Name (share of the year's records)' for the user ranked n (0 = top) in each year."""
+    ranked = year_user.groupby('year').nth(n).set_index('year')
+    return (ranked['userName'] + ' (' + (ranked['records'] / year_total).dropna().map('{:.0%}'.format) + ')')
+
+top_by_year = pd.DataFrame({
+    'Users':        year_user.groupby('year').size(),
+    'Records':      year_total,
+    'Top user':     nth_user(0),
+    'Second user':  nth_user(1),
+})
+top_by_year.index.name = 'Year'
+
+last_date = ard['auditStart'].max()
+style_table(top_by_year,
+            f'The two users with the most audit records each year, with their share of that year\'s records. '
+            f'{last_date.year} is partial (through {last_date:%b %d, %Y}).',
+            {'Users': '{:,}', 'Records': '{:,}'})
+```
+
+### Main users in the last five years
+
+```{python}
+#| label: analysis-major-users-last-five-years
+#| echo: false
+#| output: asis
+
+# Records per year for the users with the most records in the last five years with data
+last_years = sorted(ard['year'].unique())[-5:]
+recent = ard[ard['year'].isin(last_years)].dropna(subset=['userLogin'])
+
+recent_users = pd.crosstab(recent['userName'], recent['year'])
+recent_users['Total'] = recent_users.sum(axis=1)
+recent_users = recent_users.sort_values('Total', ascending=False)
+
+top_recent = recent_users.head(n_top).copy()
+others = recent_users.iloc[n_top:]
+top_recent.loc[f'All other users ({len(others)})'] = others.sum()
+top_recent.loc['Total'] = recent_users.sum()
+top_recent['Share of records'] = top_recent['Total'] / recent_users['Total'].sum()
+top_recent.columns = [str(c) for c in top_recent.columns]
+top_recent.columns.name = None
+top_recent.index.name = 'User'
+
+year_cols = [str(y) for y in last_years]
+last_date = ard['auditStart'].max()
+style_table(top_recent.replace({c: {0: pd.NA} for c in year_cols}),   # blank instead of 0 for years with no records
+            f'The {n_top} users with the most audit records, {last_years[0]}–{last_years[-1]} '
+            f'({len(recent_users)} users in all). {last_date.year} is partial (through {last_date:%b %d, %Y}).',
+            {**{c: '{:,.0f}' for c in year_cols + ['Total']}, 'Share of records': '{:.0%}'},
+            bold_row='Total')
+```
+
+# About the Data
+
+The analysis uses two tables pulled from the IRMA Evidence database on December 2, 2026. Neither file had duplicate rows, so both analysis-ready files keep every source record. Field names were converted from the database's PascalCase to camelCase (e.g. `AuditStart` to `auditStart`).
+
+**Audit log** (`audit_log.csv`, from `dbo.Audit`): 690,061 records, one for each change saved in Evidence, from May 6, 2011 to December 1, 2026.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `id` | Unique ID of the audit record | No missing or repeated values |
+| `auditType` | Type of action, e.g. `CreateOrUpdateObservation` | 12 types. The 6 most common, all creating or updating parts of evidence records (observations, vouchers, attributes, contacts, repositories and notes), make up 99% of records |
+| `targetId` | ID of the record that was changed | 419,619 distinct records |
+| `targetType` | Kind of record that was changed, e.g. `NRPC.Evidence.Observation` | 10 kinds |
+| `auditStart` | Date and time of the change |  |
+| `auditDetail` | The change itself, as XML listing each changed property's old and new values | Missing for 1.4% of records |
+| `userId` | Who made the change | Despite its name, usually the user's login (e.g. `ALoar@nps.gov`), not a numeric ID. Missing for 39 records |
+
+**Users** (`users.csv`, from `dbo.Users`): 523 users of Evidence, one row each.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `userId` | Unique numeric ID of the user | No missing or repeated values |
+| `userCode` | The user's login, e.g. `ALoar@nps.gov` | Unique; matches `userId` in the audit log |
+| `lastName`, `firstName` | The user's name |  |
+| `email` | The user's email address | Mostly `nps.gov`; 32 `partner.nps.gov` or `contractor.nps.gov` |
+
+**How the two tables connect.** The tables are joined by matching the audit log's `userId` to the users table's `userCode`, ignoring case and adding `@nps.gov` to the few logins recorded without it. This links 630,115 audit records (91%) to a user. Of the 59,946 that don't link:
+
+- Nearly all were made by users who are no longer in the users table, most of them by `kbeaupre@nps.gov` (54,658 records, all in 2013). These users are still counted in the analysis, identified by their login.
+- A few hundred records from 2011 identify the user by a number that matches no user.
+- 39 records from 2011 have no user at all.
+
+Only 101 of the 523 users in the users table have made any audited changes; the rest have accounts but no changes in the audit log. Adding the 38 logins and numeric IDs in the audit log that aren't in the users table gives the 139 users counted in the analysis.

@@ -1,0 +1,1651 @@
+---
+title: "Usage Analysis of the IRMA NPSpecies Application"
+format:
+  html:
+    embed-resources: true   # put figures, CSS and scripts inside the one HTML file
+editor: visual
+engine: knitr
+---
+
+```{python}
+#| label: 0-rerun-prompt
+#| eval: false
+#| include: false
+
+# HOW TO RERUN THIS REPORT WITH A NEW DATA PULL
+# Not run and not shown in the report. Copy the text below into an AI coding assistant (e.g. Claude Code)
+# opened in this repository, or follow it by hand.
+RERUN_PROMPT = r"""
+Rerun "NPSpecies Usage Stats.qmd" with a new pull from the IRMA NPSpecies database, then update the
+written findings to match the new data.
+
+Before you start, check:
+- I'm on the NPS network, my .Renviron has the IRMA_NPSpecies connection settings, and RETICULATE_PYTHON
+  points to the `dpkg` conda environment.
+- Chunk 2-1 settings: `data_package_title` and `data_package_file_prefix` include a year (e.g. 2026). If this is
+  a new year's package, ask me whether to change them; the prefix sets the data folder under data/.
+- The data-analysis chunk reads IRMA user names from
+  data/2026_Evidence_Usage_Statistics/3_analysisready/users.csv. If a newer Evidence package exists, ask me
+  whether to point to it.
+
+1. Render the report: `quarto render "NPSpecies Usage Stats.qmd"` (Quarto ships with Positron, at
+   C:/Program Files/Positron/resources/app/quarto/bin/quarto.exe). It takes about 30 minutes. Run it in the
+   background and save the log. The render:
+   - pulls the four tables (chunk 3-pull-data-IRMA) and records the pull date as NPSp_Access_Date in
+     0_project/project_metadata.csv
+   - processes them into 3_analysisready (chunks 4-1 to 4-4)
+   - recomputes every table and chart. Dates and year ranges in code, captions and charts follow the pull
+     date and the latest annual snapshot automatically.
+   If the render fails, show me the error before changing anything.
+
+2. Update the written text. The prose (the opening summary, each analysis section and "About the Data")
+   was written by hand from an earlier pull, so its numbers, dates and named people and parks can be out of
+   date. For every number and claim in the prose:
+   - check it against the rendered tables (extract the HTML tables as text), or
+   - recompute it from the analysis-ready data if it isn't in a table. Load the setup chunks
+     (1-1, 2-1, data-analysis) once and reuse them, instead of re-rendering for each check.
+   Pay particular attention to:
+   - the pull date, the five-year window dates, and the partial last interval ("in the eight months since April …")
+   - year ranges ("from 2021 to 2024"), "largest"/"most" claims, top users, and named parks and people
+   - counts in "About the Data": rows, parks, taxa, date ranges, missing values, record statuses, and the
+     share of creators matched to a name
+   Keep the existing wording and structure; change only what the new data changes. If a finding no longer
+   holds (for example, a trend reverses), rewrite that sentence and tell me.
+
+3. Re-render, then check that it finished without errors and that no stray output (e.g. tuples like
+   "(0.0, 47.0)") appears in the HTML.
+
+4. Summarize for me: what changed in the findings since the last pull, and every sentence you edited.
+
+Don't change the analysis methods (the April 2014 baseline, leaving out Draft records, the taxonomic
+pairing rule, or the fields compared) unless I ask.
+"""
+```
+
+NPSpecies keeps each park's species list in four related tables. The **species list** (SpeciesList) has one record for each species in each park. Each record holds:
+
+- the taxon
+- its record status: Draft, In Review or Approved
+- the park's attributes for it: occurrence, nativeness, abundance and tags
+- links to the evidence behind it: observations, vouchers, DataStore references and external links, managed in the Evidence application
+
+Each species list record has a matching record in the **Species** table, with the same ID. That record holds the notes behind the attributes, and who created and last edited the record and when. Park staff and data managers update these records as they add species, revise attributes and link evidence. Taxonomic updates move records to new taxon codes when accepted names change. Each edit overwrites the record: neither table keeps earlier values, and the Species table keeps only the latest edit.
+
+The history is kept instead in **snapshots**. A record in the Snapshot table notes that one park's list was copied at a point in time, by whom and why. The **snapshot species** table holds the copy: one record for each species on the list, as it stood then, with its attributes, evidence links, and created and edited stamps. Snapshots are made three ways:
+
+- **Annual:** since 2014, the system has taken one of every park each April.
+- **Manual:** users can take one by hand, for example before a large edit.
+- **Legacy:** these preserve lists from the earlier version of NPSpecies.
+
+Comparing a park's consecutive snapshots, and its latest snapshot with the current list, shows what was added, removed or changed in between. It doesn't show exactly when a change was made, or by whom.
+
+This analysis uses the annual snapshots from April 2014 on, the list as pulled on December 3, 2026, and the created and edited dates in the Species table to reconstruct how park species lists have changed and who has changed them. Park species lists are largely static. Of 329 parks with a list, 38% changed it after April 2025, but 47% have not changed it in more than six years, and 15% of the parks with a list in 2014 have never changed it. The share of parks changing their list each year fell from about half in 2014–15 to about a fifth in 2021–24, then rose to 29% in 2025–26. Evidence changes are the most common kind of change. Taxonomic updates account for 9% of changed records but 58% of species removals. Few records are being touched: only 4% of the 461,985 park species records have been edited in the last five years, and parks have added 850 to 1,950 new records a year since 2021. As in Evidence, the work comes from a few people: 77 people added records in the last five years, but the top two made a third of them. In the same period, 41% of parks had a change in linked evidence, mostly documentation, and 9% of park species records have no linked evidence at all. Over 99% of snapshots are made automatically. Since 2022, the only manual snapshots have been one user's annual fiscal-year snapshots of three parks.
+
+```{python}
+#| label: 1-1-python-environment-setup
+#| include: false
+
+# standard packages that tend to be needed. Delete any that aren't or add more as appropriate.
+import pandas as pd
+import os
+from ydata_profiling import ProfileReport
+from datetime import date
+import shutil
+import glob
+from pathlib import Path
+
+# specific for taxonomy
+from urllib.request import urlretrieve
+import zipfile
+import sqlite3
+
+# import data cleansing & qc scripts
+import datacleansing
+import qckit
+import utils
+
+# Set pandas display options3
+pd.set_option('display.max_rows', 100)  # Maximum rows to display
+pd.set_option('display.max_columns', 20)  # Maximum columns to display
+pd.set_option('display.float_format', '{:.2f}'.format)  # Format for floats
+pd.set_option('display.colheader_justify', 'center')  # Align column headers
+
+```
+
+```{python}
+#| label: 2-1-project-information
+#| include: false
+
+qmd_file = 'NPSpecies Usage Stats.qmd' # this file's name; update it if you rename the file
+project_title = 'IRMA Usage Statistics'
+data_package_title = '2026 NPSpecies Usage Statistics'
+data_package_file_prefix = "2026_NPSpecies_Usage_Statistics"
+project_reference_code = '' # leave as '' if you will be creating it later this from a data field
+script_reference_code = '' # leave as '' if you will be creating it later this from a data field
+producing_units = ['NRSS']
+cui_code = 'Public'
+int_rights = 'public' # choose from "restricted", "public" or "CC0" (zero)
+language = 'English'
+data_type = 'complete' # Can be "ongoing" or "complete"
+
+# Temporal coverage (optional)
+data_package_start_date = '' # leave as '' if you will be pulling this from a data field
+data_package_end_date = '' # leave as '' if you will be pulling this from a data field
+
+# Fields used to build the metadata (section 6). Use [] or '' when the data package has none.
+park_unit_fields  = ['']        # park unit codes: content units, and park names filled in as their definitions
+state_code_fields = ['']       # two-letter state codes: state names filled in as their definitions
+start_date_fields = []                  # earliest date sets the start date (if data_package_start_date is '')
+end_date_fields   = ['']  # latest date sets the end date (if data_package_end_date is '')
+
+# Taxonomic coverage: data files with scientific names, and the field holding them ([] = none)
+taxonomy_tables = []
+taxonomy_field  = []
+
+# Geographic coverage: data file with point coordinates ('' = none), and its fields
+geography_table  = ''
+geography_fields = {'latitude': 'latitude', 'longitude': 'longitude', 'site': 'siteCode'}
+
+# Data files. file_name is the source file in 1_source (.parquet or .csv); the analysis-ready table is
+# always written as <stem>.csv. One processing section is added to section 4 for each file stem that
+# doesn't already have one (so 'Sites.csv' is covered by a section that reads 'Sites.parquet').
+data_files = [
+    {'file_name': 'snapshot.parquet',    'data_name': 'Snapshot data table', 'data_description': 'records documenting when snapshots of park species lists were created'},
+    {'file_name': 'species.parquet',    'data_name': 'Species data table', 'data_description': 'Documentation about species attributes (what sources were used to determine things like sensitivity, occurrence, nativeness, etc)'},
+    {'file_name': 'species_list.parquet',    'data_name': 'specieslist data table', 'data_description': 'master tracker of what species are in what parks, their attributes, and links to evidence (vouchers, observations, and documentation in DataStore)'},
+    {'file_name': 'snapshot_species.parquet',    'data_name': 'SnapshotSpecies data table', 'data_description': 'master table of all species data tied to each snapshot. Roughly 6.5 million records'},
+]
+
+# Abstract (optional). It's set last so it can use the settings above, e.g.
+#   abstract = f'''... from {data_package_start_date} through {data_package_end_date}.'''
+# When set, it is used as the metadata abstract (section 6.4) in place of the abstract sheet in the
+# metadata workbook. Leave it as '' to use the workbook's abstract instead.
+abstract = ''
+
+###################### Do not edit below ###############
+
+# Create directory structure, copy the QC ruleset template to 0_project/QCRuleset.xlsx (if not already there), and write project metadata; exposes the directory variables, project_metadata, and results_store
+project = utils.general_utilities.write_project_metadata(project_title, data_package_title, data_package_file_prefix, project_reference_code, producing_units, cui_code, int_rights, language, data_type, data_package_start_date, data_package_end_date, script_reference_code,
+                                                         taxonomy_tables=taxonomy_tables, taxonomy_field=taxonomy_field,
+                                                         geography_table=geography_table, geography_fields=geography_fields,
+                                                         abstract=abstract)
+globals().update(project)
+
+# Add a section 4 data processing section for any new data files (save this file first; reload it afterwards)
+utils.general_utilities.add_data_processing_sections(qmd_file, data_files, section_prefix="4",
+                                                     source_data_directory=source_data_directory)
+
+#utils.general_utilities.delete_project_directories("DataPackageFilePrefix", include_project=True)
+
+```
+
+```{python}
+#| label: 3-pull-data-IRMA
+#| include: false
+
+#### PULLING DATA FROM IRMA (Evidence) ####
+
+# NOTE: IRMA data are only available to NPS users with read access to the relevant databases who are on the network. For the IRMA queries to work, you will need to update your .Renviron file with connection settings (this will only work for internal NPS staff with appropriate permissions). Instructions are at https://github.com/joe-devivo/scratchpad/blob/main/Renviron%20settings%20instructions.qmd. 
+
+engine_irma_npspecies = utils.general_utilities.get_engine("IRMA_NPSpecies")
+
+SQL_species = """
+SELECT Id AS speciesID, StatusId, SpeciesNote, IsSensitive, IsLocationSensitive, SensitivityNote, OccurrenceNote, NativenessNote, AbundanceNote, CreatedDate, CreatedBy, LastModifiedDate, LastModifiedBy, IsAccepted, Visibility
+FROM   dbo.Species;
+"""
+
+SQL_species_list = """
+SELECT CategoryCode, UnitCode, TaxonCode, Id AS speciesID, IsAccepted, IsSensitive, StatusId, Occurrence, OccurrenceTags, Nativeness, NativenessTags, Abundance, PreferredCommonNames, Synonyms, DataStoreReferences, Vouchers, Observations, Visibility, NPSTags, ParkTags, 
+             InternalParkTags, ExternalLinks, OccurrenceWithTags, AbbreviatedOccurrence, AbbreviatedOccurrenceTags, AbbreviatedOccurrenceWithTags, NativenessWithTags, AbbreviatedNativeness, AbbreviatedNativenessTags, AbbreviatedNativenessWithTags, AbbreviatedAbundance, 
+             AbbreviatedNPSTags, AbbreviatedParkTags, AbbreviatedInternalParkTags, ParkAcceptedStatus, Sensitive, RecordStatus, ReferenceCount, VoucherCount, ObservationCount, ExternalLinkCount
+FROM   dbo.SpeciesList;
+"""
+
+SQL_snapshot = """
+SELECT Id AS snapshotID, UnitCode, DateCreated, CreatedBy, Name, Reason, IsSystemSnapshot, ShowOnParkProfile
+FROM   dbo.Snapshot;
+"""
+
+# Snapshot-species holds ~6.5 million rows, so pull only the fields the analysis uses (all rows are kept).
+# Notes, common names, order, family, category sort order, and external ranks/statuses are left out.
+SQL_snapshot_species = """
+SELECT Id AS snapshotSpeciesID, SnapshotId AS snapshotID, TaxonCode, TaxonCategory, SciName, Synonyms,
+       RecordStatus, IsAccepted,
+       Occurrence, OccurrenceTags, Nativeness, NativenessTags, Abundance, NPSTags, ParkTags, InternalParkTags,
+       Vouchers, Observations, DataStoreReferences, ExternalLinks,
+       CreatedDate, CreatedBy, LastModifiedDate, LastModifiedBy
+FROM   dbo.SnapshotSpecies;
+"""
+
+species = pd.read_sql(SQL_species, engine_irma_npspecies)
+species_list = pd.read_sql(SQL_species_list, engine_irma_npspecies)
+snapshot = pd.read_sql(SQL_snapshot, engine_irma_npspecies)
+snapshot_species = pd.read_sql(SQL_snapshot_species, engine_irma_npspecies)
+
+engine_irma_npspecies.dispose()
+
+# SQL Server DATE columns come back as datetime.date objects (object dtype), which fastparquet
+# can't serialize. Convert any such columns to datetime64.
+import datetime as _dt
+def _convert_date_columns(df):
+    for col in df.select_dtypes(include="object").columns:
+        non_null = df[col].dropna()
+        if not non_null.empty and isinstance(non_null.iloc[0], _dt.date):
+            df[col] = pd.to_datetime(df[col], errors="coerce")
+    return df
+
+species, species_list, snapshot, snapshot_species = (
+    _convert_date_columns(df) for df in (species, species_list, snapshot, snapshot_species)
+)
+
+# Write data frames to parquet files
+species.to_parquet(f'{source_data_directory}/species.parquet', index=False)
+species_list.to_parquet(f'{source_data_directory}/species_list.parquet', index=False)
+snapshot.to_parquet(f'{source_data_directory}/snapshot.parquet', index=False)
+snapshot_species.to_parquet(f'{source_data_directory}/snapshot_species.parquet', index=False)
+
+# Update Project Metadata
+project_metadata = utils.project_metadata_manager.update_project_metadata(
+    field="NPSp_Access_Date", 
+    value=date.today().strftime('%Y-%m-%d'), 
+    description="Date data were accessed from the NPS IRMA NPSpecies database", 
+    directory=project_data_directory
+)
+```
+
+<!-- BEGIN DATA PROCESSING SECTIONS -->
+
+```{python}
+#| label: 4-1-snapshot
+#| include: false
+
+filename = 'snapshot.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+```{python}
+#| label: 4-2-species
+#| include: false
+
+filename = 'species.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+```{python}
+#| label: 4-3-species-list
+#| include: false
+
+filename = 'species_list.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+```{python}
+#| label: 4-4-snapshot-species
+#| include: false
+
+filename = 'snapshot_species.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# The source query (section 3) already pulls only these fields. Reading them by name keeps this
+# step working with an older source file pulled with every field.
+snapshot_species_columns = [
+    'snapshotSpeciesID', 'snapshotID', 'TaxonCode', 'TaxonCategory', 'SciName',      # identifiers
+    'Synonyms',                                                                         # to find taxonomic changes
+    'RecordStatus', 'IsAccepted',                                                       # list status
+    'Occurrence', 'OccurrenceTags', 'Nativeness', 'NativenessTags', 'Abundance',        # park attributes
+    'NPSTags', 'ParkTags', 'InternalParkTags',
+    'Vouchers', 'Observations', 'DataStoreReferences', 'ExternalLinks',                 # evidence links
+    'CreatedDate', 'CreatedBy', 'LastModifiedDate', 'LastModifiedBy',                   # created/modified stamps
+]
+df = pd.read_parquet(f'{source_data_directory}/{filename}', columns=snapshot_species_columns)
+merge_steps = ["Only the fields used in the analysis were pulled: identifiers, synonyms, list status, park attributes "
+               "(occurrence, nativeness, abundance and tags), evidence links, and created/modified dates and users. "
+               "Notes, common names, order, family, category sort order, and external ranks and statuses "
+               "(TE, state, ozone, G and S ranks) were not pulled."]
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': True,   # drop exact duplicate rows
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     False,   # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+<!-- END DATA PROCESSING SECTIONS -->
+
+```{python}
+#| label: 5-file-management
+#| echo: false
+
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+src_dir = Path(final_data_directory)
+dst_dir = Path(eml_working_directory)
+dst_dir.mkdir(parents=True, exist_ok=True)  # create dest if it doesn't exist
+
+for file in src_dir.iterdir():
+    if file.is_file():
+        _hide = shutil.copy2(file, dst_dir / file.name)   # assign the returned path so it isn't printed
+
+# Persist the accumulated QC results (per-dataset flagged/flags_summary plus
+# combined criteria/acceptance_rate/rru) to disk for later retrieval.
+results_store.save(f'{project_data_directory}/results_store.json')
+```
+
+```{python}
+#| label: 5-1-export-reproducible-script
+#| eval: false
+#| include: false
+
+utils.reproducible_script.export(qmd_file, project)
+```
+
+# Analysis of Data
+
+The sections below follow the tables in the order the data are managed:
+
+- **Species records:** how often records are created and edited, and who adds new species
+- **Species lists:** how many species have no linked evidence
+- **Snapshots:** who makes snapshots, and why
+- **Changes between snapshots:** how long lists have gone without changing, how much of the change is taxonomic, and how widely evidence has changed
+
+"About the Data" at the end describes each table and how the snapshots were compared.
+
+```{python}
+#| label: data-analysis
+#| echo: false
+
+import re
+import numpy as np
+
+# ---- Load the analysis-ready tables ------------------------------------------------------------
+# Dates are written in more than one ISO format (with and without times), so parse them as ISO8601.
+def to_dates(s):
+    return pd.to_datetime(s, format='ISO8601', errors='coerce')
+
+meta = pd.read_csv(f'{project_data_directory}/project_metadata.csv').set_index('field')['value']
+pull_date = pd.Timestamp(meta['NPSp_Access_Date'])   # date the data were pulled from NPSpecies
+PULL = f'{pull_date:%B} {pull_date.day}, {pull_date.year}'   # e.g. 'December 2, 2026', for captions
+
+snapshot = pd.read_csv(f'{final_data_directory}/snapshot.csv', dtype={'unitCode': str, 'createdBy': str})
+snapshot['dateCreated'] = to_dates(snapshot['dateCreated'])
+
+species = pd.read_csv(f'{final_data_directory}/species.csv',
+                      usecols=['speciesID', 'createdDate', 'createdBy', 'lastModifiedDate', 'lastModifiedBy'],
+                      dtype={'createdBy': str, 'lastModifiedBy': str})
+species['createdDate'] = to_dates(species['createdDate'])
+species['lastModifiedDate'] = to_dates(species['lastModifiedDate'])
+
+# Fields compared between snapshots. Synonyms, common names, notes and external ranks/statuses are
+# left out: they are refreshed from taxonomic and outside sources rather than edited by parks.
+ATTR_FIELDS = ['recordStatus', 'isAccepted', 'occurrence', 'occurrenceTags', 'nativeness', 'nativenessTags',
+               'abundance', 'npsTags', 'parkTags', 'internalParkTags']
+EVIDENCE_FIELDS = {'observations': 'Observations', 'vouchers': 'Vouchers',
+                   'dataStoreReferences': 'DataStore references', 'externalLinks': 'External links'}
+COMPARE_FIELDS = ATTR_FIELDS + list(EVIDENCE_FIELDS)
+
+species_list = pd.read_csv(f'{final_data_directory}/species_list.csv', dtype=str,
+                           usecols=['unitCode', 'taxonCode', 'speciesID', 'categoryCode', 'synonyms'] + COMPARE_FIELDS)
+species_list['speciesID'] = species_list['speciesID'].astype('int64')
+species_list = species_list.merge(species, on='speciesID', how='left', validate='one_to_one')
+
+# ---- User names --------------------------------------------------------------------------------
+# createdBy/lastModifiedBy hold logins in mixed case (ERaskin@nps.gov, eraskin@nps.gov), people's names,
+# or legacy labels ('upload', 'BLA - I&M Office'). Logins are lower-cased and shown as 'First Last'
+# using the IRMA users table pulled for the Evidence analysis; anything else is kept as written.
+irma_users = pd.read_csv('data/2026_Evidence_Usage_Statistics/3_analysisready/users.csv', dtype=str)
+user_names = dict(zip(irma_users['userCode'].str.strip().str.lower(),
+                      (irma_users['firstName'].fillna('') + ' ' + irma_users['lastName'].fillna('')).str.strip()))
+
+def user_key(s):
+    s = s.astype('string').str.strip()
+    return s.mask(s.str.contains('@', na=False), s.str.lower())
+
+def user_name(s):
+    k = user_key(s)
+    return k.map(user_names).fillna(k)
+
+# ---- Normalize records so snapshots and the current list can be compared -----------------------
+def norm_text(s):
+    """Blank and NA alike; whitespace collapsed; case ignored."""
+    return s.astype('string').fillna('').str.replace(r'\s+', ' ', regex=True).str.strip().str.lower()
+
+def norm_set(s, sep):
+    """A list of values (IDs or tags) as a sorted, de-duplicated set, so order and repeats don't count."""
+    s = norm_text(s)
+    multi = s.str.contains(sep, regex=True)
+    s[multi] = s[multi].map(lambda v: '|'.join(sorted({t.strip() for t in re.split(sep, v) if t.strip()})))
+    return s
+
+def signatures(df):
+    """One hash per record for its attributes and one for each kind of evidence link."""
+    norm = {}
+    for f in ATTR_FIELDS:
+        norm[f] = norm_set(df[f], r'[;,]') if f.endswith(('Tags', 'tags')) else norm_text(df[f])
+    norm['recordStatus'] = norm['recordStatus'].str.replace(' ', '')        # 'InReview' vs 'In Review'
+    out = pd.DataFrame(index=df.index)
+    out['attr'] = pd.util.hash_pandas_object(pd.DataFrame(norm).agg('\x1f'.join, axis=1), index=False).values
+    for f in EVIDENCE_FIELDS:
+        out[f] = pd.util.hash_pandas_object(norm_set(df[f], r'[,]'), index=False).values
+    return out
+
+EMPTY_HASH = pd.util.hash_pandas_object(pd.Series(['']), index=False).iloc[0]   # hash of 'no links'
+
+def synonym_codes(s, pattern):
+    r"""Taxon codes listed as synonyms, as '|'-joined text ('' if none). Snapshots write synonyms as
+    'Name (code), ...' (pattern r'\((\d+)\)'); the current species list as plain codes (pattern r'\d+')."""
+    return s.fillna('').str.findall(pattern).map(lambda codes: '|'.join(sorted(set(codes))))
+
+# ---- States: each park's list at each annual snapshot (April 2014 to the latest) and today -------
+annual = snapshot[snapshot['name'].str.fullmatch(r'Annual Data Snapshot - \d{4}')
+                  & snapshot['isSystemSnapshot'].astype(str).eq('True')].copy()
+annual['state'] = annual['name'].str[-4:].astype(int)
+# if a park has more than one annual snapshot in a year, use the latest
+annual = annual.sort_values('dateCreated').drop_duplicates(['unitCode', 'state'], keep='last')
+annual = annual[annual['state'] >= 2014]
+LATEST_ANNUAL = int(annual['state'].max())   # year of the most recent annual snapshot
+CURRENT = LATEST_ANNUAL + 1   # state code for the current list (pulled on pull_date), so it sorts after the latest snapshot
+
+keep_cols = (['snapshotID', 'taxonCode', 'sciName', 'synonyms', 'createdDate', 'createdBy', 'lastModifiedDate',
+              'lastModifiedBy'] + COMPARE_FIELDS)
+snap_rows, snap_counts = [], []
+for chunk in pd.read_csv(f'{final_data_directory}/snapshot_species.csv', dtype=str, usecols=keep_cols,
+                         chunksize=1_000_000):
+    chunk['snapshotID'] = chunk['snapshotID'].astype('int64')
+    snap_counts.append(chunk['snapshotID'].value_counts())   # species per snapshot, for every snapshot
+    chunk = chunk[chunk['snapshotID'].isin(annual['snapshotID'])]
+    part = chunk[['snapshotID', 'taxonCode', 'sciName', 'createdBy', 'lastModifiedBy']].copy()
+    part['synCodes'] = synonym_codes(chunk['synonyms'], r'\((\d+)\)')
+    part['createdDate'] = to_dates(chunk['createdDate'])
+    part['lastModifiedDate'] = to_dates(chunk['lastModifiedDate'])
+    snap_rows.append(pd.concat([part, signatures(chunk)], axis=1))
+snap_rows = pd.concat(snap_rows, ignore_index=True)
+snapshot['species'] = (snapshot['snapshotID']
+                       .map(pd.concat(snap_counts).groupby(level=0).sum()).fillna(0).astype(int))
+snap_rows = snap_rows.merge(annual[['snapshotID', 'unitCode', 'state']], on='snapshotID').drop(columns='snapshotID')
+
+# The current list, without Draft records (snapshots don't include Drafts)
+current = species_list[species_list['recordStatus'] != 'Draft']
+cur_rows = pd.concat([current[['unitCode', 'taxonCode', 'createdBy', 'lastModifiedBy', 'createdDate', 'lastModifiedDate']],
+                      signatures(current)], axis=1).assign(state=CURRENT)
+cur_rows['synCodes'] = synonym_codes(current['synonyms'], r'\d+')
+# the species list has no scientific names; take each taxon's name from the latest snapshot that has it
+taxon_names = snap_rows.sort_values('state').drop_duplicates('taxonCode', keep='last').set_index('taxonCode')['sciName']
+cur_rows['sciName'] = cur_rows['taxonCode'].map(taxon_names)
+
+rows = pd.concat([snap_rows, cur_rows], ignore_index=True)
+for c in ['unitCode', 'createdBy', 'lastModifiedBy', 'sciName', 'synCodes']:
+    rows[c] = rows[c].astype('category')
+rows['state'] = rows['state'].astype('int16')
+
+# One row per park per state, including empty snapshots; every park with an annual snapshot also gets a current state
+states = pd.concat([annual[['unitCode', 'state', 'dateCreated']].rename(columns={'dateCreated': 'stateDate'}),
+                    pd.DataFrame({'unitCode': annual['unitCode'].unique(), 'state': CURRENT, 'stateDate': pull_date})],
+                   ignore_index=True)
+states = states.merge(rows.groupby(['unitCode', 'state'], observed=True).size().rename('taxa').reset_index(),
+                      on=['unitCode', 'state'], how='left').fillna({'taxa': 0})
+# parks that have had a species list at some point since 2014
+list_parks = states.loc[states['taxa'] > 0, 'unitCode'].unique()
+states = states[states['unitCode'].isin(list_parks)].sort_values(['unitCode', 'state']).reset_index(drop=True)
+states['prevState'] = states.groupby('unitCode')['state'].shift()
+states['prevDate'] = states.groupby('unitCode')['stateDate'].shift()
+states['prevTaxa'] = states.groupby('unitCode')['taxa'].shift()
+
+def state_label(s):
+    return 'Current' if s == CURRENT else str(s)
+
+# ---- Compare each state with the park's previous state -----------------------------------------
+# Each interval is named for its later state: '2019' = April 2018 to April 2019; 'Current' = April 2026 to pull_date.
+nxt = states.dropna(subset=['prevState'])[['unitCode', 'prevState', 'state']].astype({'prevState': 'int16'})
+nxt['unitCode'] = nxt['unitCode'].astype(rows['unitCode'].dtype)
+# earlier state's records, keyed to the later state they are compared with
+prev = (rows.merge(nxt, left_on=['unitCode', 'state'], right_on=['unitCode', 'prevState'], suffixes=('_old', ''))
+            .drop(columns=['state_old', 'prevState']))
+# later state's records (each park's first state has nothing to compare with, so it drops out)
+curr = rows.merge(nxt[['unitCode', 'state']], on=['unitCode', 'state'])
+both = prev.merge(curr, on=['unitCode', 'state', 'taxonCode'], how='outer', suffixes=('_prev', ''), indicator=True)
+del curr
+
+change = pd.DataFrame({'unitCode': both['unitCode'], 'state': both['state'], 'taxonCode': both['taxonCode'],
+                       'added': both['_merge'].eq('right_only'), 'removed': both['_merge'].eq('left_only')})
+in_both = both['_merge'].eq('both')
+change['attribute'] = in_both & (both['attr'] != both['attr_prev'])
+for f in EVIDENCE_FIELDS:   # a link counts as changed when added, removed, or arriving/leaving with a taxon
+    change[f] = both[f].fillna(EMPTY_HASH) != both[f + '_prev'].fillna(EMPTY_HASH)
+change['evidence'] = change[list(EVIDENCE_FIELDS)].any(axis=1)
+change['any'] = change[['added', 'removed', 'attribute', 'evidence']].any(axis=1)
+
+# ---- Taxonomic changes ------------------------------------------------------------------------
+# A taxonomic update replaces one taxon code with another, so it appears as one species removed and another
+# added in the same park and interval. An added taxon A and a removed taxon R are a taxonomic pair when
+# A lists R as a synonym (in the later state), R lists A as a synonym (in the earlier state), or both have the
+# same genus and species (a change of rank or code under the same name, e.g. 'Actaea racemosa var. racemosa'
+# to 'Actaea racemosa'). Lumps and splits can pair one taxon with several.
+keys = ['unitCode', 'state']
+added_t = both.loc[both['_merge'].eq('right_only'), keys + ['taxonCode', 'sciName', 'synCodes']]
+removed_t = both.loc[both['_merge'].eq('left_only'), keys + ['taxonCode', 'sciName_prev', 'synCodes_prev']]
+
+def explode_codes(df, col):
+    out = df[keys + ['taxonCode']].assign(code=df[col].astype(str).str.split('|')).explode('code')
+    return out[out['code'].str.fullmatch(r'\d+', na=False)]
+
+def binomial(names):
+    """'genus species' in lower case, or NA for genus-only or unidentified names ('Carex sp.')."""
+    b = names.astype(str).str.lower().str.extract(r'^([a-z]+ [a-z-]+)(?:\s|$)')[0]
+    return b.mask(b.str.endswith((' sp', ' spp', ' x'), na=False))
+
+pairs = pd.concat([
+    explode_codes(added_t, 'synCodes')                                    # added lists removed as a synonym
+        .merge(removed_t[keys + ['taxonCode']], left_on=keys + ['code'], right_on=keys + ['taxonCode'],
+               suffixes=('Added', 'Removed'))[keys + ['taxonCodeAdded', 'taxonCodeRemoved']].assign(how='synonym'),
+    explode_codes(removed_t, 'synCodes_prev')                             # removed listed added as a synonym
+        .merge(added_t[keys + ['taxonCode']], left_on=keys + ['code'], right_on=keys + ['taxonCode'],
+               suffixes=('Removed', 'Added'))[keys + ['taxonCodeAdded', 'taxonCodeRemoved']].assign(how='synonym'),
+    added_t.assign(b=binomial(added_t['sciName'])).dropna(subset=['b'])   # same genus and species
+        .merge(removed_t.assign(b=binomial(removed_t['sciName_prev'])).dropna(subset=['b']),
+               on=keys + ['b'], suffixes=('Added', 'Removed'))[keys + ['taxonCodeAdded', 'taxonCodeRemoved']]
+        .assign(how='same name'),
+])
+# a pair found both ways is kept once, preferring the synonym link
+taxonomic_pairs = pairs.sort_values('how', ascending=False).drop_duplicates(keys + ['taxonCodeAdded', 'taxonCodeRemoved'])
+tax_added = taxonomic_pairs[keys + ['taxonCodeAdded']].drop_duplicates().rename(columns={'taxonCodeAdded': 'taxonCode'})
+tax_removed = taxonomic_pairs[keys + ['taxonCodeRemoved']].drop_duplicates().rename(columns={'taxonCodeRemoved': 'taxonCode'})
+change['taxonomic'] = (
+    (change['added'] & change[keys + ['taxonCode']].merge(tax_added, how='left', indicator=True)['_merge']
+        .eq('both').values)
+    | (change['removed'] & change[keys + ['taxonCode']].merge(tax_removed, how='left', indicator=True)['_merge']
+        .eq('both').values))
+del added_t, removed_t, pairs
+change['lastModifiedDate'] = both['lastModifiedDate']   # stamps from the later state (who last edited the record)
+change['lastModifiedBy'] = both['lastModifiedBy']
+change['createdDate'] = both['createdDate']
+change['createdBy'] = both['createdBy']
+change['nonTaxonomic'] = change['any'] & ~change['taxonomic']   # every change not explained by taxonomy
+changes = change[change['any']].reset_index(drop=True)   # one row per park, interval and taxon that changed
+del prev, both, change
+
+# One row per park and interval: number of taxa with each kind of change
+FLAGS = ['added', 'removed', 'attribute', 'evidence', 'any', 'taxonomic', 'nonTaxonomic'] + list(EVIDENCE_FIELDS)
+park_intervals = (states.dropna(subset=['prevState'])
+                  .merge(changes.groupby(['unitCode', 'state'], observed=True)[FLAGS].sum().reset_index(),
+                         on=['unitCode', 'state'], how='left')
+                  .fillna({f: 0 for f in FLAGS}))
+park_intervals['listCreated'] = park_intervals['prevTaxa'].eq(0) & park_intervals['taxa'].gt(0)
+
+# ---- Table display helpers (as in the Evidence report) -----------------------------------------
+def show_table(sty):
+    try:
+        get_ipython
+    except NameError:
+        print(sty.to_html())
+    else:
+        from IPython.display import display
+        display(sty)
+
+def style_table(df, caption, formats, bold_row=None):
+    sty = (df.style
+             .format(formats, na_rep='')
+             .set_caption(caption)
+             .set_table_styles([{'selector': 'td, th', 'props': 'padding: 2px 10px;'},
+                                {'selector': 'td', 'props': 'text-align: right;'}]))
+    if bold_row is not None:
+        sty = sty.set_properties(subset=pd.IndexSlice[bold_row, :], **{'font-weight': 'bold'})
+    show_table(sty)
+
+# ---- Shared chart look (as in the Evidence report) ---------------------------------------------
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter, PercentFormatter
+
+INK, INK_2, GRID, AXIS = '#191919', '#666666', '#e5e5e5', '#cccccc'
+SERIES = ['#257de0', '#f47230', '#00b894', '#f2a600']   # categorical slots 1-4, always in this order
+
+def tidy_axes(ax, title):
+    ax.set_title(title, loc='left', color=INK, fontsize=13)
+    ax.tick_params(colors=INK_2, length=0)
+    ax.grid(axis='y', color=GRID, linewidth=1, zorder=0)
+    for side in ['top', 'right', 'left']:
+        ax.spines[side].set_visible(False)
+    ax.spines['bottom'].set_color(AXIS)
+
+def compact(v):
+    """Axis numbers: 9,500 or 12K."""
+    return f'{v:,.0f}' if v < 10000 else f'{v / 1000:,.0f}K'
+
+def interval_label(s, short=False):
+    """'2019' -> 'Apr 2018–Apr 2019' (or '2018–19'); CURRENT -> through the pull date."""
+    if s == CURRENT:
+        return f'{LATEST_ANNUAL}–now' if short else f'Apr {LATEST_ANNUAL}–{PULL}'
+    return f'{s - 1}–{str(s)[2:]}' if short else f'Apr {s - 1}–Apr {s}'
+```
+
+```{python}
+#| label: data-analysis-checks
+#| include: false
+
+# Checks on the comparison (not shown in the report). A field that changes in nearly every park in one
+# interval points to a format difference between snapshots rather than real edits.
+print('parks with a list since 2014:', len(list_parks), '| states:', len(states), '| changed records:', len(changes))
+print('taxonCode values that are not numbers:', (~rows['taxonCode'].str.fullmatch(r'\d+')).sum())
+pct = (park_intervals.assign(**{f: park_intervals[f] > 0 for f in FLAGS})
+       .groupby('state')[FLAGS].mean().mul(100).round(1))
+pct.insert(0, 'parks', park_intervals.groupby('state').size())
+print('% of parks with each kind of change, by interval\n', pct.to_string())
+# non-empty -> empty -> non-empty: a missing snapshot, not a deleted list
+gaps = states[(states['taxa'] == 0) & (states['prevTaxa'] > 0)]
+print('states that are empty after a non-empty one:', len(gaps), gaps.head(10).to_string())
+# share of changed records whose last-modified date falls inside the interval (are edits stamped?)
+iv = changes.merge(states[['unitCode', 'state', 'prevDate', 'stateDate']], on=['unitCode', 'state'])
+stamped = iv['lastModifiedDate'].gt(iv['prevDate'].dt.normalize()) & iv['lastModifiedDate'].le(iv['stateDate'])
+print('changed (not removed) records stamped as modified within the interval, by kind:')
+for f in ['added', 'attribute', 'evidence', 'observations', 'vouchers', 'dataStoreReferences', 'externalLinks']:
+    m = iv[f] & ~iv['removed']
+    print(f'  {f:20} n={m.sum():>8,}  stamped={stamped[m].mean():.2f}')
+# spot checks
+for u in ['ACAD', 'CAVE', 'YELL']:
+    print(u, park_intervals.loc[park_intervals['unitCode'] == u, ['state', 'prevTaxa', 'taxa'] + FLAGS].to_string(index=False))
+```
+
+## Species records
+
+The Species table holds one record for each species in each park, with the user and date that created it and the user and date of its latest edit. These sections use those stamps to see how often records are created and edited, and by whom.
+
+### How often is species information updated?
+
+How often are park species records created and edited? Each row of the Species table is one species in one park (461,985 records, including 15,489 Drafts), with the date and user that created it and the date and user of its most recent edit. Earlier edits are not kept, so a record edited in 2015 and again in 2024 counts only as edited in 2024. These counts measure how recently records were touched, not how many edits were made.
+
+**Most records were created and last edited 15 to 25 years ago.** About 337,000 records (73%) were created from 2000 to 2007, when park lists were first built. After 2008, new records fell to a few thousand a year. There were three spikes, each mostly from bulk loads: 19,477 in 2016 (including 2,410 at Valley Forge and 2,384 at George Washington Memorial Parkway on single days), 23,496 in 2018 (including 20,923 loaded for Great Smoky Mountains on November 2), and 5,000–6,000 a year in 2019 and 2020.
+
+**Since 2021, parks have added 850 to 1,950 new records a year**, spread across 41 to 58 parks each year. In all, 7,750 records were added in the last five years, in 119 parks. Of these, 1,147 are still Drafts.
+
+**Very few records have been edited recently.** Only 4% of records have been edited in the last five years: 1.0% in the last year, 0.8% one to two years ago, and 2.3% two to five years ago. 81% have not been edited in more than 10 years, and 41% in more than 20. Each year since 2021, 2,100 to 4,500 records had their latest edit, spread across 64 to 107 parks.
+
+Edit dates don't capture every change to a species list. A record's evidence links can change without its edit date changing (see "How long have park species lists been unchanged?" below), so these figures understate evidence work.
+
+```{python}
+#| label: analysis-species-updates-chart
+#| echo: false
+
+# Species records (one per park and species) by the year they were created and the year they were last edited.
+# Only the latest edit is kept, so a record edited in 2015 and again in 2024 counts only in 2024.
+sp = species_list[['speciesID', 'unitCode', 'recordStatus', 'createdDate', 'lastModifiedDate']].copy()
+sp['createdYear'] = sp['createdDate'].dt.year
+sp['editedYear'] = sp['lastModifiedDate'].dt.year
+FIRST_YEAR = 2000
+by_year = pd.DataFrame({'Created': sp['createdYear'].value_counts(),
+                        'Last edited': sp['editedYear'].value_counts()}).fillna(0).sort_index()
+early = by_year.loc[by_year.index < FIRST_YEAR].sum()
+by_year = by_year.loc[by_year.index >= FIRST_YEAR]
+
+fig, ax = plt.subplots(figsize=(9, 4.8))
+w = 0.38
+xs = by_year.index.values
+ax.bar(xs - w / 2 - 0.01, by_year['Created'], width=w, color=SERIES[0], label='Created', zorder=2)
+ax.bar(xs + w / 2 + 0.01, by_year['Last edited'], width=w, color=SERIES[1], label='Last edited', zorder=2)
+tidy_axes(ax, 'Species records by year created and year last edited')
+ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: compact(v)))
+_hide = ax.set_xticks(xs, [str(y) if y % 2 == 0 else '' for y in xs], fontsize=8)
+ax.legend(loc='lower left', bbox_to_anchor=(0, 1.0), frameon=False, fontsize=8, ncol=2)
+ax.set_title(ax.get_title(loc='left'), loc='left', color=INK, fontsize=13, pad=24)
+_hide = fig.text(0.01, 0.01, f'{len(sp):,} park species records, including Drafts. Each record counts once in each series: '
+                 f'by the year it was created and the year of its latest edit. {early["Created"]:,.0f} records dated before '
+                 f'{FIRST_YEAR} are not shown. {pull_date.year} is partial (through {PULL}).', color=INK_2, fontsize=8, wrap=True)
+fig.tight_layout(rect=(0, 0.05, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: analysis-species-updates-tables
+#| echo: false
+#| output: asis
+
+# How long since each record was last edited
+age = ((pull_date - sp['lastModifiedDate']).dt.days / 365.25).clip(lower=0)   # edits on the pull date count as <1 year
+AGE_BINS = {'Less than 1 year': (0, 1), '1–2 years': (1, 2), '2–5 years': (2, 5), '5–10 years': (5, 10),
+            '10–20 years': (10, 20), 'More than 20 years': (20, np.inf)}
+age_table = pd.DataFrame({'Records': [((age >= lo) & (age < hi)).sum() for lo, hi in AGE_BINS.values()]},
+                         index=pd.Index(list(AGE_BINS), name='Time since last edit'))
+age_table['% of records'] = age_table['Records'] / age_table['Records'].sum() * 100
+age_table.loc['Total'] = age_table.sum()
+no_edit_date = sp['lastModifiedDate'].isna().sum()
+style_table(age_table, f'Park species records by time since their latest edit, as of {PULL}'
+            + (f' ({no_edit_date:,} records with no edit date are left out).' if no_edit_date else '.'),
+            {'Records': '{:,.0f}', '% of records': '{:.0f}%'}, bold_row='Total')
+
+# The last ten years: records created and parks that received new records
+recent_years = list(range(pull_date.year - 9, pull_date.year + 1))
+created_recent = (sp[sp['createdYear'].isin(recent_years)]
+                  .groupby('createdYear')
+                  .agg(created=('speciesID', 'size'), parks=('unitCode', 'nunique'),
+                       stillDraft=('recordStatus', lambda s: (s == 'Draft').sum())))
+edited_recent = sp[sp['editedYear'].isin(recent_years)].groupby('editedYear').agg(
+    edited=('speciesID', 'size'), editedParks=('unitCode', 'nunique'))
+recent_table = created_recent.join(edited_recent, how='outer').reindex(recent_years).fillna(0)
+recent_table.index = recent_table.index.astype(str)
+recent_table.index.name = 'Year'
+recent_table.columns = ['Records created', 'Parks with new records', 'Created, still Draft',
+                        'Records last edited', 'Parks with records last edited']
+style_table(recent_table,
+            f'Park species records created and last edited in each of the last ten years. '
+            f'{pull_date.year} is partial (through {PULL}).',
+            {c: '{:,.0f}' for c in recent_table.columns})
+```
+
+### Who has been adding new species in the last five years?
+
+Who has been adding species to park lists? This counts the 7,750 park species records created in the last five years (December 3, 2021 to December 3, 2026) by the user who created each one. Logins are matched regardless of case (`ERaskin@nps.gov` and `eraskin@nps.gov` are the same person) and shown by name when they appear in the IRMA users table. Logins not in that table are shown as is.
+
+**Seventy-seven people added records, but most of the work came from a few.** The top two users made a third of all new records, and the top ten made 71%:
+
+- **Kristina Callahan (17%)** added 1,287 records in 11 parks, most of them (964) in 2023. Delaware Water Gap was the largest.
+- **Evan Raskin (16%)** added 1,224 records in three parks (Big South Fork, Obed and the Blue Ridge Parkway). Raskin is the only user who added records every year, and their annual counts have risen to about 400 in 2025 and 2026.
+- **Todd Stefanic (8%)** added 610 records, almost all for Craters of the Moon, mostly in 2022.
+
+**Most other users worked on one park in one or two years.** For example, Timothy Shepherd (Mississippi National River and Recreation Area, and Cane River Creole), Jami Belt (Glacier), and `jmsimmons@nps.gov` and `zaustin@nps.gov` (both Tule Springs). A few users added records across many parks in small numbers: Alison Loar (16 parks), Clare Bledsoe (12) and Kristina Callahan (11). This suggests they work at regional or network level.
+
+**Twenty-two to 32 people added records in each full year from 2022 to 2026.** 1,147 of the new records (15%) are still Drafts. Allison Snyder's and Jami Belt's records are almost all Drafts.
+
+These counts credit the user who created each record. They don't include species added by other means, such as a record moving out of Draft status, or evidence attached to existing records.
+
+```{python}
+#| label: analysis-species-creators
+#| echo: false
+#| output: asis
+
+# Park species records created in the last five years, by the user who created them
+since = pull_date - pd.DateOffset(years=5)
+new5 = species_list[species_list['createdDate'] >= since].copy()
+new5['creator'] = user_name(new5['createdBy']).fillna('(not recorded)')
+new5['year'] = new5['createdDate'].dt.year
+
+n_top = 10
+creators = (new5.groupby('creator')
+                .agg(records=('speciesID', 'size'), parks=('unitCode', 'nunique'),
+                     drafts=('recordStatus', lambda s: (s == 'Draft').sum()),
+                     years=('year', lambda s: ', '.join(str(y) for y in sorted(s.unique()))))
+                .sort_values('records', ascending=False))
+creators['share'] = creators['records'] / creators['records'].sum() * 100
+top = creators.head(n_top)
+others = creators.iloc[n_top:]
+top_table = pd.concat([top, pd.DataFrame({'records': [others['records'].sum()], 'parks': [np.nan],
+                                          'drafts': [others['drafts'].sum()], 'years': [''],
+                                          'share': [others['share'].sum()]},
+                                         index=[f'Other users ({len(others)})'])])
+top_table.loc['Total'] = [creators['records'].sum(), new5['unitCode'].nunique(), creators['drafts'].sum(), '', 100.0]
+top_table = top_table[['records', 'share', 'parks', 'drafts', 'years']]
+top_table.columns = ['Records created', '% of records', 'Parks', 'Still Draft', 'Years active']
+top_table.index.name = 'User'
+style_table(top_table,
+            f'Park species records created from {since:%B} {since.day}, {since.year} to {PULL}, by user: the top '
+            f'{n_top} of {len(creators)} users. Parks is the number of parks the user added records to.',
+            {'Records created': '{:,.0f}', '% of records': '{:.0f}%', 'Parks': '{:,.0f}', 'Still Draft': '{:,.0f}'},
+            bold_row='Total')
+
+# Records created by year for the top users, and the number of users adding records each year
+by_year_user = pd.crosstab(new5['creator'], new5['year']).reindex(top.index)
+by_year_user.loc[f'Other users'] = pd.crosstab(new5['creator'], new5['year']).drop(index=top.index).sum()
+by_year_user.loc['Users adding records'] = new5.groupby('year')['creator'].nunique()
+by_year_user.columns = [str(c) for c in by_year_user.columns]
+by_year_user.index.name = 'User'
+style_table(by_year_user,
+            f'Park species records created each year by the top {n_top} users. {since.year} covers only '
+            f'{since:%B} {since.day}–31; {pull_date.year} runs through {PULL}.',
+            '{:,.0f}', bold_row='Users adding records')
+```
+
+## Species lists
+
+The species list holds each park species record's attributes and its links to evidence, as they are now.
+
+### How many species have no linked evidence?
+
+How many species on park lists have no evidence behind them at all? This counts current species list records with no linked observation, voucher, DataStore reference or external link.
+
+**About one in eleven park species records has no linked evidence:** 42,506 of 461,985 (9.2%). The share is similar for Approved records (9.0%) and records In Review (10.7%). Of the records that do have evidence:
+
+- **Observations or vouchers:** 205,560 records (45%) have at least one.
+- **Documentation only:** 211,550 (46%) rely only on DataStore references.
+- **External link only:** 2,369.
+
+**Species whose occurrence is uncertain are the most likely to lack evidence.** 28% of "Unconfirmed" species and 13% of "Probably Present" species have no linked evidence, compared with 8% of "Present" species.
+
+**Most parks have evidence for nearly every species, but a few have little or none.**
+
+- **Median park:** 2.8% of its species lack evidence (counting Approved and In Review records).
+- **Full or near-full coverage:**
+  - 33 parks (10%) have evidence linked to every species.
+  - Another 216 (66%) have under 10% without.
+- **Low coverage:**
+  - 32 parks (10%) lack evidence for more than a quarter of their species.
+  - In three parks, no species has evidence. The largest is Valley Forge, whose 2,410 species were loaded in a single day in 2016.
+  - First State National Historical Park (99% without evidence), Virgin Islands National Park (56%), Cabrillo (52%) and North Cascades (45%) also have large lists with low coverage.
+
+```{python}
+#| label: analysis-no-evidence
+#| echo: false
+#| output: asis
+
+# Current park species records by the evidence linked to them
+has = {f: species_list[f].fillna('').str.strip().ne('') for f in EVIDENCE_FIELDS}
+spe = species_list[['unitCode', 'recordStatus', 'occurrence']].copy()
+spe['obsOrVoucher'] = has['observations'] | has['vouchers']
+spe['documentation'] = has['dataStoreReferences']
+spe['anyEvidence'] = pd.concat(has, axis=1).any(axis=1)
+spe['evidenceKind'] = np.select(
+    [spe['obsOrVoucher'], spe['documentation'], spe['anyEvidence']],
+    ['Observation or voucher', 'Documentation only', 'External link only'], 'No evidence')
+KIND_COLS = ['Observation or voucher', 'Documentation only', 'External link only', 'No evidence']
+
+def evidence_table(by, order=None):
+    t = pd.crosstab(spe[by].fillna('(not recorded)'), spe['evidenceKind']).reindex(columns=KIND_COLS, fill_value=0)
+    if order is not None:
+        t = t.reindex([o for o in order if o in t.index] + [o for o in t.index if o not in order])
+    t.loc['All records'] = t.sum()
+    t.insert(0, 'Records', t.sum(axis=1))
+    t['% with no evidence'] = t['No evidence'] / t['Records'] * 100
+    return t
+
+status_t = evidence_table('recordStatus', ['Approved', 'In Review', 'Draft'])
+status_t.index.name = 'Record status'
+style_table(status_t,
+            f'Current park species records (as of {PULL}) by the strongest evidence linked to them: an observation or '
+            'voucher; otherwise a DataStore reference (documentation); otherwise only an external link; or none.',
+            {c: ('{:.0f}%' if c.startswith('%') else '{:,.0f}') for c in status_t.columns}, bold_row='All records')
+
+occ_t = evidence_table('occurrence', ['Present', 'Probably Present', 'Unconfirmed', 'Not In Park'])
+occ_t.index.name = 'Occurrence'
+style_table(occ_t, 'The same records by occurrence in the park.',
+            {c: ('{:.0f}%' if c.startswith('%') else '{:,.0f}') for c in occ_t.columns}, bold_row='All records')
+
+# Share of each park's (non-Draft) records with no evidence
+pk = spe[spe['recordStatus'] != 'Draft'].groupby('unitCode')['anyEvidence'].agg(['size', 'mean'])
+pk['noEvidence'] = (1 - pk['mean']) * 100
+SHARE_BINS = {'None (every species has evidence)': (-0.1, 0), 'Under 10%': (0, 10), '10–25%': (10, 25),
+              '25–50%': (25, 50), '50–75%': (50, 75), '75% to under 100%': (75, 99.999),
+              'All (no species has evidence)': (99.999, 100)}
+park_share = pd.DataFrame({'Parks': [((pk['noEvidence'] > lo) & (pk['noEvidence'] <= hi)).sum()
+                                     for lo, hi in SHARE_BINS.values()]},
+                          index=pd.Index(list(SHARE_BINS), name='Share of park\'s species with no evidence'))
+park_share['% of parks'] = park_share['Parks'] / park_share['Parks'].sum() * 100
+park_share.loc['Total'] = park_share.sum()
+style_table(park_share, 'Parks by the share of their species (Approved and In Review records) with no linked evidence.',
+            {'Parks': '{:,.0f}', '% of parks': '{:.0f}%'}, bold_row='Total')
+```
+
+## Snapshots
+
+A snapshot records that a park's list was copied at a point in time, by whom and why.
+
+### Who is making snapshots?
+
+Who makes snapshots, and why? NPSpecies holds 9,553 snapshots, which fall into three kinds:
+
+- **Legacy (migration):** 2,138 snapshots created by the migration script when NPSpecies was converted in September 2013.
+  - 1,820 are per-category lists ("Certified Species List Snapshot for Birds") from the old NPSpecies. They are dated from 2002 to 2013 by when each list was certified, not when it was migrated.
+  - 318 are full park lists taken at the conversion itself, on September 19, 2013.
+- **Annual (automated):** 7,333 snapshots created every spring by the `NPSpecies Administrators` system account. Each covers every park, whether or not it has a list.
+- **Manual:** 82 snapshots that a person created.
+
+**Over 99% of snapshots are made by the system.** The annual snapshot has run every year since 2014, on March 31 in 2014 and 2015 and in the first week of April since. It now covers 636 parks. About half are empty: in 2026, 307 of the 636 annual snapshots were of parks with no species list.
+
+**Manual snapshots are rare and have become rarer.** Thirteen people have made 82 manual snapshots of 49 parks. Fifty-five were made from 2013 to 2018, mostly as backups before editing:
+
+- Helen Thomas made 17 in 2013–14, before cleaning up legacy data.
+- Clare Bledsoe made 26 in 2017–18, after editing vascular plant lists in 14 parks.
+- Others made single snapshots before planned edits, such as Alison Loar's backup of Great Smoky Mountains before a batch import of 21,412 species.
+
+Since 2019 there have been 27 manual snapshots:
+
+- 18 are Evan Raskin's snapshots of Big South Fork, Blue Ridge Parkway and Obed, made each October for fiscal-year comparisons.
+- Timothy Shepherd made five in August 2020, after updating vascular plant synonyms in five Alaska parks.
+- Three were backups before planned edits:
+  - Alison Loar's of Great Smoky Mountains before a batch import of evidence (2019)
+  - Katherine Beirne's of Olympic before editing inactive taxa (2019)
+  - Alison Loar's of Pinnacles before a batch plant name change (2021)
+- One was a test.
+
+From 2022 to 2026, Raskin's three October snapshots were the only manual snapshots made in NPSpecies.
+
+Six manual snapshots are set to show on a park's public profile. No automated or legacy snapshots are.
+
+```{python}
+#| label: analysis-snapshot-makers
+#| echo: false
+#| output: asis
+
+# Three kinds of snapshot: legacy snapshots made by the 2013 migration script, the automated annual
+# snapshots, and manual snapshots that a person made (isSystemSnapshot = False)
+snaps = snapshot.copy()
+is_system = snaps['isSystemSnapshot'].astype(str).eq('True')
+snaps['kind'] = np.select([~is_system, snaps['createdBy'].eq('Migration Script')],
+                          ['Manual', 'Legacy (migration)'], 'Annual (automated)')
+snaps['year'] = snaps['dateCreated'].dt.year
+snaps['creator'] = user_name(snaps['createdBy'])
+KIND_ORDER = ['Legacy (migration)', 'Annual (automated)', 'Manual']
+
+# Snapshots per year, by kind
+per_year = pd.crosstab(snaps['year'], snaps['kind']).reindex(columns=KIND_ORDER, fill_value=0)
+per_year['Total'] = per_year.sum(axis=1)
+per_year['Annual, no species'] = snaps[(snaps['kind'] == 'Annual (automated)') & (snaps['species'] == 0)].groupby('year').size()
+per_year['Parks with a manual snapshot'] = snaps[snaps['kind'] == 'Manual'].groupby('year')['unitCode'].nunique()
+per_year = per_year.fillna(0)
+per_year.loc['Total'] = per_year.sum()
+per_year.loc['Total', 'Parks with a manual snapshot'] = snaps.loc[snaps['kind'] == 'Manual', 'unitCode'].nunique()
+per_year.index = per_year.index.astype(str)
+per_year.index.name = 'Year'
+per_year.columns.name = None
+style_table(per_year,
+            'Snapshots by year and kind. "Annual, no species" counts automated snapshots of parks that had no '
+            'species list. The total of parks with a manual snapshot counts each park once.',
+            '{:,.0f}', bold_row='Total')
+
+# Who made them
+makers = (snaps.groupby(['creator', 'kind'])
+               .agg(snapshots=('snapshotID', 'size'), parks=('unitCode', 'nunique'),
+                    empty=('species', lambda s: (s == 0).sum()),
+                    first=('dateCreated', 'min'), last=('dateCreated', 'max'))
+               .reset_index()
+               .sort_values(['kind', 'snapshots'], key=lambda c: c.map(KIND_ORDER.index) if c.name == 'kind' else -c)
+               .set_index('creator'))
+makers['first'] = makers['first'].dt.strftime('%b %Y')
+makers['last'] = makers['last'].dt.strftime('%b %Y')
+makers.columns = ['Kind', 'Snapshots', 'Parks', 'With no species', 'First', 'Latest']
+makers.index.name = 'Created by'
+style_table(makers, 'Snapshots by the user or process that created them.',
+            {'Snapshots': '{:,.0f}', 'Parks': '{:,.0f}', 'With no species': '{:,.0f}'})
+
+# Manual snapshots: who, where, and the reasons given
+manual = snaps[snaps['kind'] == 'Manual']
+def reasons(s, n=3, width=110):
+    out = [r if len(r) <= width else r[:width - 1].rstrip() + '…' for r in s.dropna().str.strip().value_counts().index[:n]]
+    more = s.dropna().str.strip().nunique() - len(out)
+    return ' | '.join(out) + (f' (+{more} more)' if more > 0 else '')
+manual_table = (manual.groupby('creator')
+                      .agg(snapshots=('snapshotID', 'size'),
+                           parks=('unitCode', lambda s: ', '.join(sorted(s.unique())) if s.nunique() <= 6
+                                  else f'{s.nunique()} parks'),
+                           years=('year', lambda s: f'{s.min()}' if s.min() == s.max() else f'{s.min()}–{s.max()}'),
+                           reasons=('reason', reasons))
+                      .sort_values('snapshots', ascending=False))
+manual_table.columns = ['Snapshots', 'Parks', 'Years', 'Reasons given (most common first)']
+manual_table.index.name = 'Created by'
+show_table(manual_table.style
+           .format({'Snapshots': '{:,.0f}'})
+           .set_caption(f'The {len(manual)} manual snapshots, by the user who made them.')
+           .set_table_styles([{'selector': 'td, th', 'props': 'padding: 2px 10px; vertical-align: top;'},
+                              {'selector': 'td', 'props': 'text-align: left;'}]))
+```
+
+## Changes between snapshots
+
+The snapshot species table holds the copied records. Comparing each park's records in consecutive annual snapshots, and the April 2026 snapshot with the current list, shows what changed in between.
+
+### How long have park species lists been unchanged?
+
+How long has it been since each park's species list last changed? NPSpecies doesn't record changes, so they are found by comparing each park's list in consecutive annual snapshots (taken each April since 2014), and the April 2026 snapshot with the list as pulled on December 3, 2026. A list counts as changed when a species is added or removed, when any of a species' park attributes change (record status, accepted status, occurrence, nativeness, abundance, or tags), or when its evidence links change (observations, vouchers, DataStore references or external links). Draft records are left out, because snapshots don't include them. Changes to synonyms, common names, notes and external ranks are also left out; they come from taxonomic and outside sources rather than park work.
+
+**Park lists split into active and static groups, with few in between.** Of the 329 parks that have had a species list since 2014:
+
+- **124 parks (38%)** changed their list after April 2025: 57 between April 2025 and April 2026, and 67 since then.
+- **50 parks (15%)** last changed their list 1 to 5 years ago.
+- **155 parks (47%)** have not changed their list in more than 6 years, including 89 (27%) unchanged for more than 10 years. The median park has gone about 4.7 years without a change.
+
+**Of the 316 parks that had a list in the first annual snapshot (April 2014), 48 (15%) have not changed it since.** These aren't only small lists; they include Gettysburg, Ozark, Saguaro, Mesa Verde and Lake Mead, and the median list among them has 562 species.
+
+Years unchanged are counted from the snapshot that first shows a park's current list. A change can happen any time between two snapshots, so each count is a lower bound: a list last changed between April 2015 and April 2016 is counted as unchanged since April 2016.
+
+**Cross-check against record edit dates.** The last column of the table instead uses the latest edit date on any of a park's current species records. It puts fewer parks in the most recent year (62 rather than 124) and more over 10 years (102 rather than 89). That's because changes to a species' evidence links don't always update the species record's edit date: only 55–82% of records with evidence changes (depending on the kind of evidence) show an edit inside the same interval. So edit dates alone understate how many lists have changed recently, and the snapshot comparison is the better measure.
+
+**How often lists change has fallen and then partly recovered.** Nearly half of parks (49%) changed their list between April 2014 and April 2015, and 38% the following year, during the cleanup after the 2013 migration. From 2021 to 2024, only 21–22% of parks changed their list in a year. That rose to 26% in 2024–25 and 29% in 2025–26. In the eight months from April to December 2026, 20% of parks have changed their list.
+
+**Evidence changes are the most common kind of change in nearly every interval**, followed by species additions. Species removals and attribute changes are less common. The volume of changes is much smaller than in the early years. 23,489 species were added to park lists between April 2018 and April 2019, and 4,400–9,600 a year from 2014 to 2018. Since 2021, 1,000–2,800 a year have been added.
+
+A change in a species' taxon code, for example after a name change, appears as one species removed and another added. So additions and removals include some taxonomic updates as well as new species. "How much of the change is taxonomic?" below measures this.
+
+```{python}
+#| label: analysis-static-since
+#| echo: false
+#| output: asis
+
+# The latest interval in which each park's list changed. The change happened somewhere between the two
+# snapshots, so the list has been unchanged since at least the later snapshot. Parks with no change since
+# their first snapshot have been unchanged since that snapshot.
+last_change = park_intervals.loc[park_intervals['any'] > 0].groupby('unitCode')['stateDate'].max()
+first_state = states.loc[states['taxa'] > 0].groupby('unitCode')['stateDate'].min()
+unchanged_since = last_change.reindex(first_state.index).fillna(first_state)
+years_unchanged = (pull_date - unchanged_since).dt.days / 365.25
+
+BUCKETS = ['<1', '1', '2', '3', '4', '5', '6–10', '>10']
+def bucket_counts(years):
+    """Number of parks in each years-unchanged bucket, in bucket order."""
+    b = pd.cut(years, bins=[0, 1, 2, 3, 4, 5, 6, 10, np.inf], right=False, labels=BUCKETS)
+    return pd.Series(b.value_counts().reindex(BUCKETS).values, index=pd.Index(BUCKETS))
+
+static = bucket_counts(years_unchanged).rename('parks')
+
+# Cross-check: years since the latest edit to any of the park's current (non-Draft) species records
+latest_edit = (species_list[species_list['recordStatus'] != 'Draft']
+               .groupby('unitCode')['lastModifiedDate'].max()
+               .reindex(first_state.index))
+edit_static = bucket_counts((pull_date - latest_edit).dt.days / 365.25)
+
+static_table = pd.DataFrame({'Parks': static, '% of parks': static / static.sum() * 100,
+                             'Parks, by latest record edit': edit_static})
+static_table.index.name = 'Years unchanged'
+static_table.loc['Total'] = static_table.sum()
+
+style_table(static_table,
+            f'Parks by years their species list has been unchanged, as of {PULL}. '
+            f'Based on annual snapshots, so each count is a lower bound (a list unchanged since April {pull_date.year - 10} '
+            f'counts as more than 10 years). The last column instead uses the latest edit date on any of the '
+            f'park\'s species records.',
+            {'Parks': '{:,.0f}', '% of parks': '{:.0f}%', 'Parks, by latest record edit': '{:,.0f}'},
+            bold_row='Total')
+
+# % of parks whose list has not changed since the first annual snapshot (April 2014)
+baseline_parks = states.loc[(states['state'] == 2014) & (states['taxa'] > 0), 'unitCode']
+never_changed = ~baseline_parks.isin(last_change.index)
+print(f'<p>Of the {len(baseline_parks):,} parks that had a species list in the April 2014 snapshot, '
+      f'<b>{never_changed.sum():,} ({never_changed.mean():.0%})</b> have not changed it since.</p>')
+```
+
+```{python}
+#| label: analysis-static-since-chart
+#| echo: false
+
+fig, ax = plt.subplots(figsize=(9, 4.5))
+bars = ax.bar(static.index.astype(str), static.values, width=0.6, color=SERIES[0], zorder=2)
+_hide = ax.bar_label(bars, labels=[f'{v:,} ({v / static.sum():.0%})' for v in static.values],
+                     padding=3, color=INK, fontsize=9)
+ax.margins(y=0.12)
+tidy_axes(ax, 'Parks by years their species list has been unchanged')
+_hide = ax.set_xlabel('Years unchanged', color=INK_2)
+_hide = fig.text(0.01, 0.01, f'{static.sum():,} parks with a species list. Years unchanged as of {PULL}, '
+                 f'measured from the annual April snapshot that first shows the current list.', color=INK_2, fontsize=8)
+fig.tight_layout(rect=(0, 0.03, 1, 1))
+plt.show()
+```
+
+#### What kinds of changes, and how often
+
+```{python}
+#| label: analysis-change-types-over-time
+#| echo: false
+
+# Share of parks with each kind of change in each interval between snapshots
+KINDS = {'added': 'Species added', 'removed': 'Species removed',
+         'attribute': 'Attributes changed', 'evidence': 'Evidence changed'}
+share = (park_intervals.assign(**{k: park_intervals[k] > 0 for k in list(KINDS) + ['any']})
+         .groupby('state')[list(KINDS) + ['any']].mean() * 100)
+x = np.arange(len(share))
+
+fig, ax = plt.subplots(figsize=(9, 5))
+for i, (k, name) in enumerate(KINDS.items()):
+    ax.plot(x, share[k], color=SERIES[i], linewidth=2, marker='o', markersize=5, label=name, zorder=3)
+
+# Direct labels at the end of each line (the legend is kept too), spread apart so they don't overlap
+ends = share[list(KINDS)].iloc[-1].sort_values()
+label_y, min_gap = [], 2.2   # percentage points between labels
+for v in ends.values:
+    label_y.append(max(v, label_y[-1] + min_gap) if label_y else v)
+for (k, v), y in zip(ends.items(), label_y):
+    ax.annotate(KINDS[k], (x[-1], v), xytext=(x[-1] + 0.35, y), textcoords='data',
+                va='center', color=INK, fontsize=8)
+# the last interval (April 2026 to the pull date) is only part of a year
+ax.axvspan(x[-1] - 0.5, x[-1] + 0.5, color='#f5f5f5', zorder=0)
+_hide = ax.set_xticks(x, [interval_label(s, short=True) for s in share.index], fontsize=8)
+ax.yaxis.set_major_formatter(PercentFormatter(decimals=0))
+_hide = ax.set_ylim(0, None)
+_hide = ax.set_xlim(-0.5, x[-1] + 2.2)
+tidy_axes(ax, 'Share of parks with each kind of change, by interval between annual snapshots')
+ax.legend(loc='lower left', bbox_to_anchor=(0, 1.0), frameon=False, fontsize=8, ncol=4)
+ax.set_title(ax.get_title(loc='left'), loc='left', color=INK, fontsize=13, pad=24)   # room for the legend row
+_hide = fig.text(0.01, 0.01, 'A park counts once per kind of change in an interval. Intervals run April to April; '
+                 f'the shaded last interval runs to {PULL} (partial).', color=INK_2, fontsize=8)
+fig.tight_layout(rect=(0, 0.03, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: analysis-change-volume-table
+#| echo: false
+#| output: asis
+
+# Parks and species records changed in each interval
+volume = park_intervals.groupby('state').agg(
+    parks=('unitCode', 'size'),
+    parksChanged=('any', lambda s: (s > 0).sum()),
+    added=('added', 'sum'), removed=('removed', 'sum'),
+    attribute=('attribute', 'sum'), evidence=('evidence', 'sum'))
+volume['pctChanged'] = volume['parksChanged'] / volume['parks'] * 100
+volume = volume[['parks', 'parksChanged', 'pctChanged', 'added', 'removed', 'attribute', 'evidence']]
+volume.index = [interval_label(s) for s in volume.index]
+volume.columns = ['Parks compared', 'Parks changed', '% changed', 'Species added', 'Species removed',
+                  'Records with attribute changes', 'Records with evidence changes']
+volume.index.name = 'Interval'
+style_table(volume,
+            'Changes between consecutive annual snapshots. Record counts are park-species records; a record '
+            'can have both attribute and evidence changes.',
+            {c: '{:,.0f}' for c in volume.columns if c != '% changed'} | {'% changed': '{:.0f}%'})
+```
+
+### How much of the change is taxonomic?
+
+How many of these changes come from taxonomic updates rather than park work? When a species' accepted name changes (for example, *Dendroica pinus* to *Setophaga pinus*), NPSpecies moves the park's record to a new taxon code. In the snapshots this appears as one species removed and another added. Here, an added and a removed taxon in the same park and interval are counted as a taxonomic change when:
+
+- one lists the other as a synonym (8,004 pairs), or
+- the two share a genus and species and differ only in rank or code (620 pairs; for example, *Grindelia camporum var. camporum* to *Grindelia camporum*).
+
+**Taxonomic updates are a small share of all changes, but most removals.** Since April 2014, 16,921 of the 188,527 changed park species records (9%) were taxonomic. They make up 58% of species removed from park lists but only 12% of species added. So most "removals" are really renames, and most additions are new species.
+
+**The share varies widely from year to year.**
+
+- **Large waves:** 31% of changed records in April 2025–April 2026 were taxonomic (including 86% of removals), as were 22% in 2021–22 and 21% in 2017–18.
+- **Quiet years:** the share was 1–2% in 2022–23 and since April 2026.
+- **Parks with nothing but taxonomic changes:** 1 to 17 parks a year had only taxonomic changes, most in 2024–25 (17) and 2025–26 (14).
+
+**Ignoring taxonomic changes barely changes how static lists look.** Without them, 112 parks rather than 124 have changed their list in the last year, and 94 rather than 89 have been unchanged for more than 10 years. The 48 parks unchanged since April 2014 stay the same.
+
+**In the Species table, taxonomic updates show up as edits, not new records.** In 93% of taxonomic changes (7,817 of 8,404), the park's existing species record was moved to the new taxon code and its edit date updated. Only 7% created a new record. So taxonomic updates account for very few new records (under 3% in any of the last ten years). They do make up a noticeable share of each year's latest edits: 26% of records last edited in 2025 (927 of 3,611), 12% in 2021 and 9% in 2024.
+
+**Limits:**
+
+- A taxonomic correction that keeps the same taxon code can't be seen in the data.
+- A rename can be missed when the new taxon doesn't list the old one as a synonym and the two names differ in genus or species.
+
+The counts above are therefore a lower bound.
+
+```{python}
+#| label: analysis-taxonomic-changes
+#| echo: false
+#| output: asis
+
+# Changed records in each interval, split into taxonomic and other changes
+tax_by_interval = changes.groupby('state').agg(
+    added=('added', 'sum'),
+    addedTax=('taxonomic', lambda s: (s & changes.loc[s.index, 'added']).sum()),
+    removed=('removed', 'sum'),
+    removedTax=('taxonomic', lambda s: (s & changes.loc[s.index, 'removed']).sum()),
+    changed=('any', 'sum'), changedTax=('taxonomic', 'sum'))
+parks_by = park_intervals.groupby('state').agg(
+    parksChanged=('any', lambda s: (s > 0).sum()),
+    parksTaxOnly=('nonTaxonomic', lambda s: ((s == 0) & (park_intervals.loc[s.index, 'any'] > 0)).sum()))
+tax_table = tax_by_interval.join(parks_by)
+tax_table.loc['All'] = tax_table.sum()
+tax_table['addedPct'] = tax_table['addedTax'] / tax_table['added'] * 100
+tax_table['removedPct'] = tax_table['removedTax'] / tax_table['removed'] * 100
+tax_table['changedPct'] = tax_table['changedTax'] / tax_table['changed'] * 100
+tax_table = tax_table[['added', 'addedTax', 'addedPct', 'removed', 'removedTax', 'removedPct',
+                       'changed', 'changedTax', 'changedPct', 'parksChanged', 'parksTaxOnly']]
+tax_table.index = [interval_label(s) if s != 'All' else 'All intervals' for s in tax_table.index]
+tax_table.loc['All intervals', ['parksChanged', 'parksTaxOnly']] = np.nan   # parks don't add across intervals
+tax_table.columns = pd.MultiIndex.from_tuples(
+    [(group, sub) for group in ['Species added', 'Species removed', 'All changed records']
+                  for sub in ['Records', 'Taxonomic', '% taxonomic']]
+    + [('Parks', 'Changed'), ('Parks', 'Only taxonomic changes')])
+tax_table.index.name = 'Interval'
+style_table(tax_table,
+            'Park species records added, removed and changed between consecutive annual snapshots, and how many '
+            'were taxonomic: an added and a removed taxon in the same park that are linked as synonyms or share a '
+            'genus and species.',
+            {c: ('{:.0f}%' if c[1].startswith('%') else '{:,.0f}') for c in tax_table.columns},
+            bold_row='All intervals')
+```
+
+```{python}
+#| label: analysis-taxonomic-changes-chart
+#| echo: false
+
+# Changed records per interval: taxonomic vs. other changes (stacked, with a 2px surface gap)
+recs = changes.groupby('state')[['taxonomic', 'nonTaxonomic']].sum()
+x = np.arange(len(recs))
+fig, ax = plt.subplots(figsize=(9, 4.8))
+ax.bar(x, recs['nonTaxonomic'], width=0.6, color=SERIES[0], label='Other changes', zorder=2,
+       edgecolor='white', linewidth=1)
+ax.bar(x, recs['taxonomic'], bottom=recs['nonTaxonomic'], width=0.6, color=SERIES[1], label='Taxonomic changes',
+       zorder=2, edgecolor='white', linewidth=1)
+for xi, (t, o) in enumerate(zip(recs['taxonomic'], recs['nonTaxonomic'])):
+    _hide = ax.annotate(f'{t / (t + o):.0%}', (xi, t + o), xytext=(0, 3), textcoords='offset points',
+                        ha='center', color=INK, fontsize=8)
+_hide = ax.set_xticks(x, [interval_label(s, short=True) for s in recs.index], fontsize=8)
+ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: compact(v)))
+ax.margins(y=0.1)
+tidy_axes(ax, 'Changed park species records per interval, taxonomic and other')
+ax.legend(loc='lower left', bbox_to_anchor=(0, 1.0), frameon=False, fontsize=8, ncol=2)
+ax.set_title(ax.get_title(loc='left'), loc='left', color=INK, fontsize=13, pad=24)
+_hide = fig.text(0.01, 0.01, 'Labels show the taxonomic share of each interval\'s changed records. Intervals run April to '
+                 f'April; the last runs to {PULL} (partial).', color=INK_2, fontsize=8)
+fig.tight_layout(rect=(0, 0.03, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: analysis-taxonomic-static-since
+#| echo: false
+#| output: asis
+
+# Years unchanged (as in the previous section), ignoring intervals whose only changes were taxonomic
+last_real_change = park_intervals.loc[park_intervals['nonTaxonomic'] > 0].groupby('unitCode')['stateDate'].max()
+unchanged_since_nt = last_real_change.reindex(first_state.index).fillna(first_state)
+static_nt = bucket_counts((pull_date - unchanged_since_nt).dt.days / 365.25)
+compare = pd.DataFrame({'All changes': static, 'Ignoring taxonomic changes': static_nt})
+compare.index.name = 'Years unchanged'
+compare.loc['Total'] = compare.sum()
+style_table(compare, 'Parks by years their species list has been unchanged, counting all changes (as in the previous '
+            'section) and ignoring changes that were only taxonomic.', '{:,.0f}', bold_row='Total')
+never_changed_nt = ~baseline_parks.isin(last_real_change.index)
+same = never_changed_nt.sum() == never_changed.sum()
+print(f'<p>Ignoring taxonomic changes, <b>{never_changed_nt.sum():,} of the {len(baseline_parks):,} parks '
+      f'({never_changed_nt.mean():.0%})</b> with a list in April 2014 have not changed it since'
+      + (', the same as counting all changes.</p>' if same
+         else f' (compared with {never_changed.sum():,} counting all changes).</p>'))
+
+# The Species table: is a taxonomic change a new record or an edit to an existing one?
+iv = changes.merge(states[['unitCode', 'state', 'prevDate', 'stateDate']], on=['unitCode', 'state'])
+tax_add = iv[iv['added'] & iv['taxonomic']]
+start = tax_add['prevDate'].dt.normalize()
+tax_add = tax_add.assign(
+    newRecord=tax_add['createdDate'] >= start,
+    editedInInterval=(tax_add['lastModifiedDate'] >= start) & (tax_add['lastModifiedDate'] <= tax_add['stateDate']))
+
+# Current records whose creation, or latest edit, was a taxonomic change (matched to the current list by park and
+# taxon), compared with all records created / last edited in each of the last ten years
+cur_keys = species_list[['unitCode', 'taxonCode', 'createdDate', 'lastModifiedDate']].astype({'unitCode': str})
+ta = tax_add.astype({'unitCode': str})
+created_tax = ta[ta['newRecord']].merge(cur_keys, on=['unitCode', 'taxonCode'], suffixes=('', 'Now'))
+edited_tax = ta[~ta['newRecord'] & ta['editedInInterval']].merge(cur_keys, on=['unitCode', 'taxonCode'], suffixes=('', 'Now'))
+# keep those whose taxonomic edit is still the record's latest edit (snapshot dates have no time, so compare days)
+edited_tax = edited_tax[edited_tax['lastModifiedDateNow'].dt.normalize() == edited_tax['lastModifiedDate'].dt.normalize()]
+sp_tax = pd.DataFrame({
+    'Records created': sp['createdYear'].value_counts(),
+    'Created for a taxonomic change': created_tax['createdDateNow'].dt.year.value_counts(),
+    'Records last edited': sp['editedYear'].value_counts(),
+    'Last edit was a taxonomic change': edited_tax['lastModifiedDateNow'].dt.year.value_counts(),
+}).reindex(recent_years).fillna(0)
+sp_tax.insert(2, '% of created', sp_tax['Created for a taxonomic change'] / sp_tax['Records created'] * 100)
+sp_tax['% of edited'] = sp_tax['Last edit was a taxonomic change'] / sp_tax['Records last edited'] * 100
+sp_tax.index = sp_tax.index.astype(str)
+sp_tax.index.name = 'Year'
+style_table(sp_tax,
+            'Species table: records created, and records last edited, in each of the last ten years, and how many of '
+            'those were taxonomic changes (a new record for a replacement taxon, or an existing record moved to a '
+            f'new taxon code). {pull_date.year} is partial (through {PULL}).',
+            {c: ('{:.0f}%' if c.startswith('%') else '{:,.0f}') for c in sp_tax.columns})
+```
+
+### How many parks have had changes in their evidence in the last five years?
+
+How widely has evidence work reached park species lists in the last five years? Evidence is managed in the separate Evidence application. Here a park counts as having an evidence change when the evidence linked to any of its species changed between two snapshots: an observation, voucher, DataStore reference (documentation) or external link was linked or unlinked. The window runs from the April 2021 snapshot to December 3, 2026. Taxonomic renames are left out (3,612 records): when a taxon is replaced, its evidence links move with it, but the evidence itself doesn't change.
+
+**Two in five parks have had an evidence change in the last five years.** Of 329 parks with a species list, 135 (41%) had at least one change in linked evidence, and 194 (59%) had none. By kind:
+
+- **Documentation (DataStore references):** 121 parks (37%), 15,491 changed records. By far the most common.
+- **Vouchers:** 62 parks (19%), 1,812 records.
+- **Observations:** 52 parks (16%), 5,203 records.
+- **External links:** 40 parks (12%), 1,826 records.
+
+84 parks had observation or voucher changes; 31 had changes only to documentation.
+
+**Evidence work picked up in 2025–26.** Between 45 and 56 parks had evidence changes in each year from April 2021 to April 2025. That rose to 76 in April 2025–April 2026, driven by documentation (71 parks) and vouchers (36). In the eight months since April 2026, 54 parks have had evidence changes.
+
+**The work is concentrated in a few parks.** Ten parks account for 53% of the records with evidence changes. Great Smoky Mountains is the largest (3,656 records), followed by Delaware Water Gap (1,587) and Craters of the Moon (1,246). Two-thirds of evidence changes were to species already on a park's list (15,072 records); most of the rest came with newly added species (7,019).
+
+**Species record edit dates largely miss this work.** Only 25% of evidence changes to existing species in this window updated the species record's edit date. So evidence work shows up in the snapshots, but mostly not in the Species table.
+
+This measures changes in which evidence is linked to park species. Edits within an evidence record (for example, correcting an observation's date or location) don't change the links and aren't counted. A link that was added and removed between the same two snapshots is also missed.
+
+```{python}
+#| label: analysis-evidence-changes
+#| echo: false
+#| output: asis
+
+# Evidence changes in the intervals since the April snapshot five years before the pull date. Taxonomic renames are left out: when a
+# taxon is replaced, its evidence links move with it, which is not a change in the evidence itself.
+EV_KINDS = {'evidence': 'Any evidence', 'observations': 'Observations', 'vouchers': 'Vouchers',
+            'dataStoreReferences': 'Documentation (DataStore references)', 'externalLinks': 'External links'}
+EV_START = pull_date.year - 5   # the window starts at this year's April snapshot (e.g. April 2021 for a 2026 pull)
+window_states = [s for s in sorted(park_intervals['state'].unique()) if s > EV_START]
+ev = changes[changes['state'].isin(window_states) & ~changes['taxonomic']]
+ev_parks = ev.groupby(['unitCode', 'state'], observed=True)[list(EV_KINDS)].any().reset_index()
+n_parks = park_intervals.loc[park_intervals['state'].isin(window_states), 'unitCode'].nunique()
+
+# The whole window: parks with at least one change of each kind, and the records involved
+whole = pd.DataFrame({
+    'Parks': [ev_parks.loc[ev_parks[k], 'unitCode'].nunique() for k in EV_KINDS],
+    'Park species records changed': [int(ev[k].sum()) for k in EV_KINDS]}, index=list(EV_KINDS.values()))
+whole.insert(1, '% of parks', whole['Parks'] / n_parks * 100)
+whole.index.name = 'Kind of evidence'
+style_table(whole,
+            f'Parks with a change in each kind of evidence link between the April {EV_START} snapshot and {PULL}, '
+            f'out of {n_parks} parks with a species list. A record changed in several intervals counts once per interval.',
+            {'Parks': '{:,.0f}', '% of parks': '{:.0f}%', 'Park species records changed': '{:,.0f}'})
+
+# Each interval
+per_iv = (ev_parks.groupby('state')[list(EV_KINDS)].sum()
+          .reindex(window_states, fill_value=0))
+per_iv.index = [interval_label(s) for s in per_iv.index]
+per_iv.columns = list(EV_KINDS.values())
+per_iv.index.name = 'Interval'
+style_table(per_iv, 'Parks with a change in each kind of evidence link, by interval between annual snapshots.',
+            '{:,.0f}')
+```
+
+```{python}
+#| label: analysis-evidence-changes-chart
+#| echo: false
+
+# Parks with each kind of evidence change per interval (the four kinds asked about; slots 1-4 in order)
+plot_kinds = ['evidence', 'observations', 'vouchers', 'dataStoreReferences']
+names = {'evidence': 'Any evidence', 'observations': 'Observations', 'vouchers': 'Vouchers',
+         'dataStoreReferences': 'Documentation'}
+data = ev_parks.groupby('state')[plot_kinds].sum().reindex(window_states, fill_value=0)
+x = np.arange(len(data))
+fig, ax = plt.subplots(figsize=(9, 4.8))
+for i, k in enumerate(plot_kinds):
+    ax.plot(x, data[k], color=SERIES[i], linewidth=2, marker='o', markersize=5, label=names[k], zorder=3)
+ends = data[plot_kinds].iloc[-1].sort_values()
+label_y, min_gap = [], (data.values.max() * 0.045)
+for v in ends.values:
+    label_y.append(max(v, label_y[-1] + min_gap) if label_y else v)
+for (k, v), y in zip(ends.items(), label_y):
+    _hide = ax.annotate(names[k], (x[-1], v), xytext=(x[-1] + 0.12, y), textcoords='data',
+                        va='center', color=INK, fontsize=8)
+ax.axvspan(x[-1] - 0.5, x[-1] + 0.5, color='#f5f5f5', zorder=0)
+_hide = ax.set_xticks(x, [interval_label(s, short=True) for s in data.index], fontsize=8)
+_hide = ax.set_ylim(0, None)
+_hide = ax.set_xlim(-0.5, x[-1] + 1.3)
+tidy_axes(ax, 'Parks with evidence changes, by interval between annual snapshots')
+ax.legend(loc='lower left', bbox_to_anchor=(0, 1.0), frameon=False, fontsize=8, ncol=4)
+ax.set_title(ax.get_title(loc='left'), loc='left', color=INK, fontsize=13, pad=24)
+_hide = fig.text(0.01, 0.01, f'{n_parks} parks with a species list. Taxonomic renames are not counted. The shaded '
+                 f'last interval runs from April {LATEST_ANNUAL} to {PULL} (partial).', color=INK_2, fontsize=8)
+fig.tight_layout(rect=(0, 0.03, 1, 1))
+plt.show()
+```
+
+# About the Data
+
+The analysis uses four tables pulled from the IRMA NPSpecies database on December 3, 2026. None of the files had duplicate rows, so the analysis-ready files keep every source record. Field names were converted from the database's PascalCase to camelCase (e.g. `LastModifiedDate` to `lastModifiedDate`). Blank values are written as `NA` in the analysis-ready files.
+
+**Species** (`species.csv`, from `dbo.Species`): 461,985 records, one for each park species record. It holds the notes and sources behind each species' attributes, and who created and last edited the record and when.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `speciesID` | ID of the park species record | Unique; matches `speciesID` in the species list |
+| `createdDate`, `createdBy` | When and by whom the record was created | Dates run from 1990 to December 2, 2026, apart from 290 records dated earlier, including 56 dated December 30, 1899, which is likely a placeholder for an unknown date. `createdBy` is missing for 335 records |
+| `lastModifiedDate`, `lastModifiedBy` | When and by whom the record was last edited | Only the latest edit is kept. `lastModifiedBy` is missing for 575 records |
+
+**Species list** (`species_list.csv`, from `dbo.SpeciesList`): 461,985 records, one for each species in each park. It covers 105,488 taxa in 331 parks. This is the master list of which species are in which parks, with their park attributes and links to evidence. The database doesn't keep a history of changes to it.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `speciesID` | ID of the park species record | Unique; the same ID as in the species table |
+| `unitCode`, `taxonCode` | The park and the taxon | Unique as a pair |
+| `recordStatus` | Approved, In Review or Draft | 366,232 Approved, 80,264 In Review, 15,489 Draft. Two parks have only Draft records |
+| `isAccepted`, `occurrence`, `occurrenceTags`, `nativeness`, `nativenessTags`, `abundance`, `npsTags`, `parkTags`, `internalParkTags` | The species' park attributes | Compared between snapshots to find attribute changes |
+| `observations`, `vouchers`, `dataStoreReferences`, `externalLinks` | Linked evidence, as comma-separated IDs (links for `externalLinks`) | Compared between snapshots to find evidence changes |
+| `synonyms` | Taxon codes of the species' synonyms | Used to find taxonomic changes |
+
+**Snapshots** (`snapshot.csv`, from `dbo.Snapshot`): 9,553 snapshots of park species lists, of 636 parks, dated from October 2, 2002 to October 1, 2026.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `snapshotID` | Unique ID of the snapshot |  |
+| `unitCode` | The park |  |
+| `dateCreated`, `createdBy` | When and by whom the snapshot was made | Legacy snapshots made by the 2013 migration script are dated by when the original list was certified |
+| `name`, `reason` | The snapshot's name and the reason given | Automated snapshots are named "Annual Data Snapshot – YYYY" |
+| `isSystemSnapshot` | Made by the system (True) or by a person (False) | 82 snapshots were made by a person |
+| `showOnParkProfile` | Shown on the park's public profile | True for 6 manual snapshots |
+
+**Snapshot species** (`snapshot_species.csv`, from `dbo.SnapshotSpecies`): 6,510,080 records, the species in 6,254 snapshots (the other 3,299 snapshots are empty). Each record is a copy of a park species record as it stood when the snapshot was taken. To keep the file to a manageable size, only the fields the analysis uses were kept: identifiers, scientific name, synonyms, record status, the park attributes and evidence links listed for the species list, and the created and last-edited dates and users. Notes, common names, order, family and external ranks and statuses were not pulled from the database.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `snapshotSpeciesID` | Unique ID of the record |  |
+| `snapshotID` | The snapshot it belongs to | Matches `snapshotID` in the snapshots table, which gives the park |
+| `taxonCode`, `sciName`, `taxonCategory` | The taxon |  |
+| `synonyms` | The species' synonyms | Written as `Name (taxon code)`, unlike the plain codes in the species list |
+| `recordStatus` | Record status | Written `InReview` (not `In Review`); legacy snapshots use `LEGACY`. Draft records are not included |
+| Attribute and evidence fields | As in the species list | `dataStoreReferences` sometimes lists the same ID more than once |
+| `createdDate`, `createdBy`, `lastModifiedDate`, `lastModifiedBy` | Copied from the species table when the snapshot was taken | Dates only, without times |
+
+**How the tables connect.**
+
+- The species list and species tables share `speciesID` (one to one).
+- Snapshot species link to their snapshot by `snapshotID`, which gives the park.
+- A snapshot species record matches a species list record by park and `taxonCode`, which are unique together in both.
+
+**How the snapshots were compared.** The analysis uses the 7,333 annual snapshots from April 2014 to April 2026 (5,523,439 snapshot species records), plus the species list as pulled on December 3, 2026. Each park's list is compared with its list at the previous snapshot. The legacy snapshots are left out because of their different format. So that only real changes count, records were made comparable before comparing:
+
+- Draft records were left out of the current list, because snapshots don't include Drafts.
+- Record statuses were matched regardless of spacing (`InReview` = `In Review`).
+- Blank values and `NA` were treated alike.
+- Whitespace and letter case were ignored.
+- Tags and evidence IDs were compared as sets, ignoring order and repeats.
+- Synonyms, common names, notes and external ranks were not compared, because they are updated from taxonomic and outside sources rather than by parks.
+
+**User names.** `createdBy` and `lastModifiedBy` hold logins (in mixed case), people's names, or legacy labels such as `upload`. Logins were lower-cased and matched to people's names using the IRMA users table pulled for the Evidence analysis (`data/2026_Evidence_Usage_Statistics/3_analysisready/users.csv`). This names the creator of 6,431 of the 7,750 records created in the last five years (83%). The rest are shown by login.

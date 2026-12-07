@@ -1,0 +1,18 @@
+.Rproj.user
+.Rhistory
+.Renviron
+.RData
+.Ruserdata
+.Rprofile
+.positai
+*_files/
+__pycache__/
+*/__pycache__/*
+
+# Source data is sensitive: never commit it (or the dummy output until reviewed).
+data/1_source/*
+!data/1_source/.gitkeep
+
+# Temporary files
+~*
+temp/*

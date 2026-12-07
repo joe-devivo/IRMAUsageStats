@@ -1,0 +1,1123 @@
+---
+title: "Usage Analysis of the IRMA NPSpecies Application - Access Log Addendum"
+format:
+  html:
+    embed-resources: true   # put figures, CSS and scripts inside the one HTML file
+editor: visual
+engine: knitr
+---
+
+```{python}
+#| label: 0-rerun-prompt
+#| eval: false
+#| include: false
+
+# HOW TO RERUN THIS REPORT WITH A NEW DATA PULL
+# Not run and not shown in the report. Copy the text below into an AI coding assistant (e.g. Claude Code)
+# opened in this repository, or follow it by hand.
+RERUN_PROMPT = r"""
+Refresh "NPSpecies Usage Stats Addendum.qmd" with the access-log extracts now in its source folder, then
+update the written findings to match the new data. No data are pulled from IRMA for this report.
+
+Before you start, check:
+- RETICULATE_PYTHON points to the `dpkg` conda environment.
+- The source folder, data/2026_NPSpecies_Usage_Statistics_Addendum/1_source, holds the *.zip files of log
+  extracts (IIS W3C logs, filtered to /NPSpecies requests) that the report should cover. Every *.log file
+  inside every *.zip there is read straight from the zip. Don't unzip them, and don't leave unzipped copies
+  in the folder (loose *.log files are not read). List the zips and the logs inside them for me, with their
+  first and last dates (e.g. `unzip -p <zip> | grep -v '^#' | head -1`). Ask me before removing any.
+  Overlapping extracts are fine: exact duplicate log lines are dropped in chunk 3, while the whole line can be
+  compared. Both duplicate drops in chunk 4-1 (read_and_standardize and process_dataset) must stay off: once
+  only KEEP_FIELDS are left, two different requests can be identical. accesslog.csv should have as many rows
+  as accesslog.parquet.
+- Only the fields the analysis uses are kept (KEEP_FIELDS in chunk 3-concatenate-log-files). If you change
+  the analysis to use another log field, add it to KEEP_FIELDS.
+- The analysis also reads three tables from other packages:
+  - the species list and Species table pulled for the main report, in
+    data/2026_NPSpecies_Usage_Statistics/3_analysisready (species_list.csv, species.csv)
+  - IRMA user names from data/2026_Evidence_Usage_Statistics/3_analysisready/users.csv
+  If newer packages exist, ask me whether to point to them. The Species table should be pulled after the
+  last log date, or the cross-checks will under-count.
+- Chunk 2-1 settings: `data_package_title` and `data_package_file_prefix` include a year (e.g. 2026). If this is
+  a new year's package, ask me whether to change them; the prefix sets the data folder under data/.
+
+1. Render the report: `quarto render "NPSpecies Usage Stats Addendum.qmd"` (Quarto ships with Positron, at
+   C:/Program Files/Positron/resources/app/quarto/bin/quarto.exe). It takes a few minutes. Save the log. The
+   render:
+   - reads the *.log files inside the *.zip files, drops exact duplicate lines, keeps KEEP_FIELDS and writes
+     1_source/accesslog.parquet (chunk 3-concatenate-log-files; about 10 seconds for 750,000 rows)
+   - processes it into 3_analysisready/accesslog.csv (chunk 4-1-accesslog)
+   - labels every request with an action and recomputes every table and chart (chunk data-analysis and the
+     analysis chunks). Periods, dates in captions, and daily, weekly or monthly chart bars follow the data
+     automatically.
+   If the render fails, show me the error before changing anything.
+
+2. Run the checks. The data-analysis-checks chunk isn't shown in the report, so run the data-analysis and
+   data-analysis-checks chunks as a Python script (conda run won't take a multi-line -c script; write a file).
+   - "requests labelled Other" should be 0. If it isn't, list the unmatched paths, methods and referers, and
+     propose rules for them (new write actions go under 'Write'; page plumbing under 'Background'). Ask me
+     before adding them.
+   - Every successful save should be a create, edit or swap, and every swap and create should pair with a
+     new record.
+   - Report the agreement with the Species table (created records; records last edited on a log day), by
+     period.
+
+3. Update the written text. The prose (the introduction, "What are people doing in NPSpecies?" and "About
+   the Data") was written by hand from earlier extracts, so its numbers, dates and named people and parks
+   can be out of date. For every number and claim in the prose:
+   - check it against the rendered tables (extract the HTML tables as text), or
+   - recompute it from the analysis-ready data if it isn't in a table. Load the setup chunks
+     (1-1, 2-1, data-analysis) once and reuse them, instead of re-rendering for each check.
+   Pay particular attention to:
+   - the periods covered, the gap between them, days with no requests, and the daily logs in each extract
+   - shares of requests and of changes, top users, "most"/"almost all" claims, named parks and people, the
+     busiest days, and weekly rates per period. If a period now runs longer than a year (its chart panel
+     switches to monthly bars), describe change over time by year or month instead of weekly rates
+   - the cross-check numbers and the bulk-change caveat (does the log still miss bulk changes?)
+   - "About the Data": the extract table, rows and duplicates, and every count in the field table. Profile
+     accesslog.csv again rather than editing old numbers. Only KEEP_FIELDS are in it, so profile any other
+     field from the logs inside the zips (unzip -p, without extracting).
+   Keep the existing wording and structure; change only what the new data changes. If a finding no longer
+   holds (for example, swaps stop dominating), rewrite that sentence and tell me.
+
+4. Re-render, then check that it finished without errors and that no stray output appears in the HTML
+   (e.g. "<matplotlib... object at 0x...>" or tuples like "(0.0, 47.0)").
+
+5. Summarize for me: what changed in the findings since the last refresh, and every sentence you edited.
+
+Don't change the analysis methods unless I ask:
+- the action rules
+- counting changes as record-days (one record, one user, one Eastern-time day)
+- the swap and create pairing (within 10 seconds)
+- periods and gaps: a log spanning more than a year is one period, with gaps of 7 or more missing days
+  marked on the charts and named in captions (GAP_MIN_DAYS); a shorter log is split into periods at gaps of
+  more than a week
+- the chart cut-offs: daily bars for periods up to 45 days, weekly up to a year (366 days), monthly beyond
+  (DAILY_MAX and WEEKLY_MAX in chunk data-analysis)
+- power users: logins that made any change and are in the top 1% of logins by requests (POWER_SHARE), and
+  the looking actions (LOOK_ACTIONS: searches, profile views, report views, downloads)
+- tables use utils.report_tables, with grouped rows shown by style_grouped_table (see CLAUDE.md)
+"""
+```
+
+This addendum to *Usage Analysis of the IRMA NPSpecies Application* looks at the same application from a different source: the web server's access logs.
+
+The main report rebuilt changes to park species lists from database snapshots and from the created and last-edited stamps on each record. That shows what changed, but not exactly when, how often or by whom, because each edit overwrites the one before. The access logs record every request a browser sends to NPSpecies, with the time, the user and the page asked for. So they show each search, view and save as it happened, including saves that a later edit overwrote.
+
+The logs cover almost five years, from March 2, 2022 to December 3, 2026. The only long gap is 12 days with no logs in August 2024. In that time, 4,100 logins sent 755,778 requests. The main findings:
+
+- **Most activity is looking, not changing.** About 70% of requests are background lookups and files that fill in pages, and only about one in 30 changes anything. People mostly search (94,737 searches by 3,070 users) and view species profiles (36,388 views by 1,860 users).
+- **Changes are made by few people.** Users made 16,729 record-days of changes (one record changed by one user on one day), from 93 people in 153 parks:
+  - edits: 58%
+  - new records: 26%
+  - taxon swaps, which move a record to a different taxon: 10%
+  - deletions: 5%
+- **Much of the work comes from single people.** The five busiest people made 42% of all changes. Large jobs show up as bursts: one person made 1,737 record-days of edits in 2024, nearly all at Great Smoky Mountains, and one login made 605 taxon swaps in September 2025.
+- **The pace has risen.** Changes went from about 25 to 40 a week in 2022 and 2023 to about 80 to 110 a week from 2024 on.
+- **A few heavy users do a large share of the looking too.** The 34 power users (heavy users who also make changes) made 36% of all searches, profile views, report views and downloads, including two-thirds of the profile views. Looking by other signed-in users held steady at about 16,000 to 20,000 requests a year from 2023 on.
+- **The logs miss bulk changes.** Bulk and batch changes show up as one request, or not at all, so the counts of changes are a minimum, especially for 2022 and 2023.
+
+```{python}
+#| label: 1-1-python-environment-setup
+#| include: false
+
+# standard packages that tend to be needed. Delete any that aren't or add more as appropriate.
+import pandas as pd
+import os
+from ydata_profiling import ProfileReport
+from datetime import date
+import shutil
+import glob
+from pathlib import Path
+
+# specific for taxonomy
+from urllib.request import urlretrieve
+import zipfile
+import sqlite3
+
+# import data cleansing & qc scripts
+import datacleansing
+import qckit
+import utils
+
+# Set pandas display options3
+pd.set_option('display.max_rows', 100)  # Maximum rows to display
+pd.set_option('display.max_columns', 20)  # Maximum columns to display
+pd.set_option('display.float_format', '{:.2f}'.format)  # Format for floats
+pd.set_option('display.colheader_justify', 'center')  # Align column headers
+
+```
+
+```{python}
+#| label: 2-1-project-information
+#| include: false
+
+qmd_file = 'NPSpecies Usage Stats Addendum.qmd' # this file's name; update it if you rename the file
+project_title = 'IRMA Usage Statistics'
+data_package_title = '2026 NPSpecies Usage Statistics Addendum'
+data_package_file_prefix = "2026_NPSpecies_Usage_Statistics_Addendum"
+project_reference_code = '' # leave as '' if you will be creating it later this from a data field
+script_reference_code = '' # leave as '' if you will be creating it later this from a data field
+producing_units = ['NRSS']
+cui_code = 'Public'
+int_rights = 'public' # choose from "restricted", "public" or "CC0" (zero)
+language = 'English'
+data_type = 'complete' # Can be "ongoing" or "complete"
+
+# Temporal coverage (optional)
+data_package_start_date = '' # leave as '' if you will be pulling this from a data field
+data_package_end_date = '' # leave as '' if you will be pulling this from a data field
+
+# Fields used to build the metadata (section 6). Use [] or '' when the data package has none.
+park_unit_fields  = ['']        # park unit codes: content units, and park names filled in as their definitions
+state_code_fields = ['']       # two-letter state codes: state names filled in as their definitions
+start_date_fields = []                  # earliest date sets the start date (if data_package_start_date is '')
+end_date_fields   = ['']  # latest date sets the end date (if data_package_end_date is '')
+
+# Taxonomic coverage: data files with scientific names, and the field holding them ([] = none)
+taxonomy_tables = []
+taxonomy_field  = []
+
+# Geographic coverage: data file with point coordinates ('' = none), and its fields
+geography_table  = ''
+geography_fields = {'latitude': 'latitude', 'longitude': 'longitude', 'site': 'siteCode'}
+
+# Data files. file_name is the source file in 1_source (.parquet or .csv); the analysis-ready table is
+# always written as <stem>.csv. One processing section is added to section 4 for each file stem that
+# doesn't already have one (so 'Sites.csv' is covered by a section that reads 'Sites.parquet').
+data_files = [
+    {'file_name': 'accesslog.parquet',    'data_name': 'Access Log', 'data_description': 'NPSpecies Access Log'},
+]
+
+# Abstract (optional). It's set last so it can use the settings above, e.g.
+#   abstract = f'''... from {data_package_start_date} through {data_package_end_date}.'''
+# When set, it is used as the metadata abstract (section 6.4) in place of the abstract sheet in the
+# metadata workbook. Leave it as '' to use the workbook's abstract instead.
+abstract = ''
+
+###################### Do not edit below ###############
+
+# Create directory structure, copy the QC ruleset template to 0_project/QCRuleset.xlsx (if not already there), and write project metadata; exposes the directory variables, project_metadata, and results_store
+project = utils.general_utilities.write_project_metadata(project_title, data_package_title, data_package_file_prefix, project_reference_code, producing_units, cui_code, int_rights, language, data_type, data_package_start_date, data_package_end_date, script_reference_code,
+                                                         taxonomy_tables=taxonomy_tables, taxonomy_field=taxonomy_field,
+                                                         geography_table=geography_table, geography_fields=geography_fields,
+                                                         abstract=abstract)
+globals().update(project)
+
+# Add a section 4 data processing section for any new data files (save this file first; reload it afterwards)
+utils.general_utilities.add_data_processing_sections(qmd_file, data_files, section_prefix="4",
+                                                     source_data_directory=source_data_directory)
+
+#utils.general_utilities.delete_project_directories("DataPackageFilePrefix", include_project=True)
+
+```
+
+```{python}
+#| label: 3-concatenate-log-files
+#| include: false
+
+#### READING THE NPSpecies WEB SERVER ACCESS LOGS ####
+
+# No data are pulled from IRMA for this report. The source data are IIS web server access logs
+# (W3C extended format) for /NPSpecies requests, delivered as *.log files inside *.zip files in 1_source.
+# Every *.log file inside every *.zip there is read straight from the zip (nothing is extracted to disk),
+# and the rows are concatenated into accesslog.parquet in the same folder.
+#
+# In W3C logs, lines starting with '#' are directives. A '#Fields:' line gives the column names
+# for the rows that follow it, so each file is read using its own '#Fields:' line(s). Values are
+# separated by single spaces (spaces inside values are encoded as '+'), and '-' means no value.
+#
+# Only the fields the analysis uses are kept. Exact duplicate log lines (e.g. from overlapping extracts)
+# are dropped here, while the whole line can be compared: once most fields are gone, two different
+# requests can look the same, so section 4 must not drop duplicates again.
+import io
+import zipfile
+
+KEEP_FIELDS = ['date', 'time', 'cs-method', 'cs-uri-stem', 'cs-username', 'cs(Referer)', 'sc-status']
+
+def _read_w3c_lines(lines, name, seen):
+    """Rows (KEEP_FIELDS only) from one W3C log, skipping lines already in `seen`; returns (rows, duplicates)."""
+    rows, dups, fields, keep = [], 0, None, None
+    for line in lines:
+        line = line.rstrip('\r\n')
+        if not line:
+            continue
+        if line.startswith('#'):
+            if line.startswith('#Fields:'):
+                fields = line[len('#Fields:'):].split()
+                missing = [f for f in KEEP_FIELDS if f not in fields]
+                if missing:
+                    raise ValueError(f'{name}: the #Fields: line has no {missing}')
+                keep = [fields.index(f) for f in KEEP_FIELDS]
+            continue
+        if fields is None:
+            raise ValueError(f'{name} has data rows before a #Fields: line')
+        values = line.split(' ')
+        if len(values) != len(fields):
+            raise ValueError(f'{name}: expected {len(fields)} values, found {len(values)}: {line[:200]}')
+        key = hash(line)
+        if key in seen:
+            dups += 1
+            continue
+        seen.add(key)
+        rows.append([values[i] for i in keep])
+    return rows, dups
+
+zip_files = sorted(glob.glob(os.path.join(source_data_directory, '*.zip')))
+if not zip_files:
+    raise FileNotFoundError(f'No *.zip files found in {source_data_directory}')
+
+rows, seen, n_dups, read_from = [], set(), 0, []
+for zip_path in zip_files:
+    with zipfile.ZipFile(zip_path) as z:
+        for member in sorted(m for m in z.namelist() if m.lower().endswith('.log')):
+            with z.open(member) as raw:
+                name = f'{os.path.basename(zip_path)}!{member}'
+                file_rows, file_dups = _read_w3c_lines(io.TextIOWrapper(raw, encoding='utf-8', errors='replace'),
+                                                       name, seen)
+            rows += file_rows
+            n_dups += file_dups
+            read_from.append(f'{name} ({len(file_rows):,} rows)')
+if not read_from:
+    raise FileNotFoundError(f'No *.log files found inside the zip files in {source_data_directory}')
+del seen
+
+access_log = pd.DataFrame(rows, columns=KEEP_FIELDS).replace('-', pd.NA)
+del rows
+access_log['sc-status'] = pd.to_numeric(access_log['sc-status'], errors='coerce').astype('Int64')
+
+print(f'Read {len(access_log):,} log rows ({n_dups:,} exact duplicate lines dropped) from: {read_from}')
+
+access_log.to_parquet(f'{source_data_directory}/accesslog.parquet', index=False)
+```
+
+<!-- BEGIN DATA PROCESSING SECTIONS -->
+
+```{python}
+#| label: 4-1-accesslog
+#| include: false
+
+filename = 'accesslog.parquet'
+
+###### 0. (Optional) Merge source data with other data assets (e.g., from section 3) ######
+# Leave df = None to process the source file as is. Otherwise build df here from the source
+# file plus other assets in source_data_directory, using the files' original column names, e.g.:
+# df = pd.read_parquet(f'{source_data_directory}/{filename}')
+# units = pd.read_parquet(f'{source_data_directory}/units.parquet')
+# df = df.merge(units[['unitCode', 'unitFullName']].drop_duplicates(), left_on='UnitCode', right_on='unitCode', how='left')
+df = None
+merge_steps = []   # describe each merge for the data release report, e.g. "Park full names were added from units.parquet."
+
+###### 1. Read & standardize: False = skip, True = run ######
+standardize_steps = {
+    'drop_duplicates': False,  # off: duplicate log lines are dropped in section 3, before most fields are removed
+    'camel_case':      True,   # rename columns to lowerCamelCase ("Site Name" -> "siteName")
+}
+df = utils.dataset_pipeline.read_and_standardize(filename, source_data_directory, df=df, merge_steps=merge_steps,
+                                                 **standardize_steps)
+
+###### 2. Dataset-specific reshaping, renames, and corrections (edit as needed) ######
+# df = datacleansing.dataframe_tidier.melt_repeated_columns(df, value_cols=[], value_name='', id_cols='')
+# df = df.rename(columns={})
+# qckit.manual_corrections.update_cell_value(df, trios=[("field", "current value", "new value")],
+#                                            description="optional description for the data release report")
+
+# Describe any steps above that the data release report should mention (one string per step;
+# the standard steps are described automatically), e.g. "Records with a unitCode of TEST were removed."
+additional_steps = []
+
+###### 3. Cleansing steps: False = skip, True = defaults, {...} = options ######
+cleansing_steps = {
+    'utm_to_decimal_degrees': False, # UTM to latitude/longitude, e.g. {'x_col': 'utmX', 'y_col': 'utmY', 'zone': '18N' (or a zone field; N/S = hemisphere), 'prefix': '' (-> latitude/longitude; 'site' -> siteLatitude/siteLongitude), 'datum': 'NAD83' (or a datum field; NAD83/NAD27/WGS84)}
+    'fix_types':      True,
+    'split_wkt_points': [],    # WKT point fields to split into <field>Longitude, <field>Latitude, e.g. ['parkCentroid']; [] = skip
+    'fill_from_units': False,  # fill missing values from units.parquet, e.g. {'unit_col': 'parkCode', 'fields': {'parkName': 'unitFullName', 'state': 'stateCode', 'parkCentroid': 'parkCentroid'}}
+    'taxonomy':       False,   # {'name_col': 'verbatimIdentification', 'kingdom': 'Animalia'}; kingdom: 'Animalia', 'Plantae', or 'All' (default), limits the ITIS names matched (and resolves names used in more than one kingdom)
+    'clean_text':     [],      # free-text note fields (column names as of step 2); [] = whitespace cleanup only; False = skip
+    'profile_report': False,
+}
+
+###### 4. QC tests: False = skip, True = defaults, {...} = options ######
+qc_tests = {
+    'taxonomy_corrections': [],  # taxonomic fields, most reliable first, e.g. ['verbatimIdentification', 'verbatimReportedName']; unmatched names go to the QCRuleset Taxonomy tab for review, matched in the taxonomy step's kingdom; [] = skip
+    'dq_rules':  True,         # {'timeseries': True, 'date_time_col': 'date', 'interval': 'D', 'ruleset_path': (default 0_project/QCRuleset.xlsx)}
+    'geography': False,        # {'park_col': 'parkCode', 'lat_col': 'latitude', 'lon_col': 'longitude', 'site_col': 'siteCode', 'datum_col': 'coordinateSystemHorizontalDatum', 'buffer_m': None}
+}
+
+
+
+df, results = utils.dataset_pipeline.process_dataset(df, filename, cleansing_steps, qc_tests, project, results_store,
+                                                     additional_steps=additional_steps,
+                                                     # off: requests can share all 7 kept fields (see section 3)
+                                                     drop_duplicates=False)
+
+###### 5. (Optional) Post-processing: moving or deleting columns, etc. (edit as needed) ######
+# df = df.drop(columns=[])
+# df = datacleansing.dataframe_tidier.move_columns(df, ['siteName'], after='siteCode')
+
+# Describe any steps above that the data release report should mention (one string per step),
+# e.g. "The parkCentroid field was removed."
+post_processing_steps = []
+
+df = utils.dataset_pipeline.write_dataset(df, filename, project, results_store,
+                                          post_processing_steps=post_processing_steps)
+```
+
+<!-- END DATA PROCESSING SECTIONS -->
+
+```{python}
+#| label: 5-file-management
+#| echo: false
+
+utils.general_utilities.rename_parquet_csv(f'{final_data_directory}', dry_run=False)
+
+src_dir = Path(final_data_directory)
+dst_dir = Path(eml_working_directory)
+dst_dir.mkdir(parents=True, exist_ok=True)  # create dest if it doesn't exist
+
+for file in src_dir.iterdir():
+    if file.is_file():
+        _hide = shutil.copy2(file, dst_dir / file.name)   # assign the returned path so it isn't printed
+
+# Persist the accumulated QC results (per-dataset flagged/flags_summary plus
+# combined criteria/acceptance_rate/rru) to disk for later retrieval.
+results_store.save(f'{project_data_directory}/results_store.json')
+```
+
+```{python}
+#| label: 5-1-export-reproducible-script
+#| eval: false
+#| include: false
+
+utils.reproducible_script.export(qmd_file, project)
+```
+
+# Analysis of Data
+
+```{python}
+#| label: data-analysis
+#| echo: false
+
+import numpy as np
+
+# ---- Load the access log -----------------------------------------------------------------------
+# Times in IIS logs are UTC. Days are counted in Eastern time, so a working day isn't split at 8 pm.
+log = pd.read_csv(f'{final_data_directory}/accesslog.csv',
+                  usecols=['date', 'time', 'csMethod', 'csUriStem', 'csUsername', 'cs(referer)', 'scStatus'],
+                  dtype=str)
+log = log.rename(columns={'csMethod': 'method', 'csUriStem': 'stem', 'csUsername': 'user',
+                          'cs(referer)': 'referer', 'scStatus': 'status'})
+log['user'] = log['user'].str.lower()     # so logins match regardless of case
+log['status'] = log['status'].astype(int)
+log['ts'] = pd.to_datetime(log['date'] + ' ' + log['time'], utc=True)
+log['day'] = log['ts'].dt.tz_convert('America/New_York').dt.tz_localize(None).dt.normalize()
+
+# ---- User names --------------------------------------------------------------------------------
+# Log user names are logins (lower-cased above); the IRMA users table pulled for the Evidence analysis
+# lists them as login@nps.gov, with first and last names.
+irma_users = pd.read_csv('data/2026_Evidence_Usage_Statistics/3_analysisready/users.csv', dtype=str)
+user_names = dict(zip(irma_users['userCode'].str.strip().str.lower(),
+                      (irma_users['firstName'].fillna('') + ' ' + irma_users['lastName'].fillna('')).str.strip()))
+
+def user_name(s):
+    return (s.str.lower() + '@nps.gov').map(user_names).fillna(s)
+
+# ---- Normalize paths and referers --------------------------------------------------------------
+# 'path' and 'refPage' are the page without the /NPSpecies prefix or query string, with record IDs as
+# {n} and park codes as {park}, so that e.g. /Species/Edit/337670 and /Species/Edit/563922 group together.
+def norm_page(s):
+    s = s.fillna('').str.replace(r'(?i)^(https?://irma\.nps\.gov)?/npspecies', '', regex=True)
+    s = s.str.replace(r'\?.*$', '', regex=True)
+    s = s.str.replace(r'/\d[\d,]*', '/{n}', regex=True)
+    return s.str.replace(r'/[A-Z]{4}(?=/|$)', '/{park}', regex=True)
+
+log['path'] = norm_page(log['stem'])
+log['refPage'] = norm_page(log['referer'])
+log['stemID'] = log['stem'].str.extract(r'(?i)/Species/(?:Edit|Profile)/(\d+)$')[0]
+log['refID'] = log['referer'].str.extract(r'(?i)/Species/Edit/(\d+)')[0]
+log[['refUnit', 'refTaxon']] = log['referer'].str.extract(r'(?i)/Species/Create\?unitCode=(\w{4})&taxonCode=(\d+)')
+
+# ---- Classify each request ---------------------------------------------------------------------
+# Rules are tried in order; the first match wins. (kind, action, method, path regex, referer regex).
+# Requests that didn't succeed (redirects to sign-in, refusals, errors) are set aside first.
+RULES = [
+    ('Write', 'Create a species record',      'POST', r'/Species/Save',                 r'/Species/Create'),
+    ('Write', 'Edit a species record',        'POST', r'/Species/Save',                 r'/Species/Edit/\{n\}'),
+    ('Write', 'Taxon swap',                   'POST', r'/Species/Swap',                 None),
+    ('Write', 'Delete a species record',      'POST', r'/Species/Delete',               None),
+    ('Write', 'Create a taxon',               'POST', r'/CreateTaxonWizard/CreateTaxon', None),
+    ('Write', 'Manual snapshot',              'POST', r'/Snapshot/Save',                None),
+    ('Write', 'Batch change to records',      'POST', r'/Batch/Set\w+',                 None),
+    ('Write', 'Make or save a suggestion',    'POST', r'/(Suggest/Create|Suggestion/Save)', None),
+    ('Write', 'Edit a tag group',             'POST', r'/Tag/SaveTagGroup',             None),
+    ('Write', 'Edit a user',                  'POST', r'/(User/SaveUser|Account/UpdateCurrentUser)', None),
+    ('Write', 'Acknowledge a notification',   'POST', r'/Home/AcknowledgeNotification', None),
+    # sign-in token checks, which later versions of the app make every few minutes
+    ('Background', 'Page lookups and files',  None,   r'/Token/.*',                     None),
+    # after a create or a swap, the browser is sent on to the new record's edit form (or, for a
+    # create saved with 'save and view', its profile)
+    ('Background', 'Redirect to the new record', 'GET', r'/Species/Edit/\{n\}',          r'/Species/(Create|Edit/\{n\})'),
+    ('Background', 'Redirect to the new record', 'GET', r'/Species/Profile/\{n\}',       r'/Species/Create'),
+    ('Read',  'Open the edit form',           'GET',  r'/Species/Edit/\{n\}',           None),
+    ('Read',  'Open the create form',         'GET',  r'/Species/Create',               None),
+    ('Read',  'View a species profile',       'GET',  r'/Species/Profile/\{n\}',        None),
+    ('Read',  'Run a search',                 'POST', r'/Search/Get\w*Results',         None),
+    ('Read',  'Download search results',      'POST', r'/Search/Download\w*',           None),
+    ('Read',  'View a report',                'GET',  r'/Reports?/.+',                  None),
+    ('Background', 'Page lookups and files',  None,   r'.*(\.axd|/(Get|Check|Validate|Find)\w*)(/.*)?', None),
+    ('Background', 'Page lookups and files',  'POST', r'/Reports/.*',                   None),
+    ('Read',  'Open another page',            'GET',  r'.*',                            None),
+]
+ok = log['status'].eq(200)
+log['kind'], log['action'] = 'Background', 'Other'
+done = ~ok
+log.loc[~ok, 'action'] = 'Not completed (sign-in redirects, refusals, errors)'
+for kind, action, method, path_re, ref_re in RULES:
+    m = ~done & log['path'].str.fullmatch(path_re)
+    if method:
+        m &= log['method'].eq(method)
+    if ref_re:
+        m &= log['refPage'].str.fullmatch(ref_re)
+    log.loc[m, ['kind', 'action']] = kind, action
+    done |= m
+# with the Edit-to-Edit redirect rule, a reload of the same record (referer = itself) is not a redirect
+same = log['action'].eq('Redirect to the new record') & log['stemID'].eq(log['refID'])
+log.loc[same, ['kind', 'action']] = 'Read', 'Open the edit form'
+
+# ---- Taxon swaps -------------------------------------------------------------------------------
+# A swap moves a park species record to another taxon: Save on the old record, Swap, then the browser is
+# sent to the new record's edit form (referer = the old record), where it is saved once more. Pair each
+# swap with that redirect, by user and old record, within 10 seconds.
+swap_req = log[log['action'].eq('Taxon swap')][['user', 'ts', 'day', 'refID']].rename(columns={'refID': 'oldID'})
+redirects = log[log['action'].eq('Redirect to the new record') & log['refID'].notna()]
+redirects = redirects[['user', 'ts', 'refID', 'stemID']].rename(columns={'refID': 'oldID', 'stemID': 'newID', 'ts': 'tsNew'})
+swaps = swap_req.reset_index().merge(redirects, on=['user', 'oldID'], how='left')
+swaps = swaps[(swaps['tsNew'] - swaps['ts']).abs().le(pd.Timedelta(seconds=10)) | swaps['tsNew'].isna()]
+swaps = (swaps.assign(gap=(swaps['tsNew'] - swaps['ts']).abs())
+              .sort_values('gap').drop_duplicates('index').drop(columns=['gap', 'tsNew'])
+              .set_index('index').sort_values('ts'))
+
+# Saves that belong to a swap: the user's saves of the old record that day, up to the swap, and the
+# first save of the new record after it.
+log['recordID'] = log['refID']           # the record a write applies to (from the edit form's address)
+saves = log['action'].eq('Edit a species record')
+for _, s in swaps.iterrows():
+    old = saves & log['user'].eq(s['user']) & log['refID'].eq(s['oldID']) & log['day'].eq(s['day']) & log['ts'].le(s['ts'])
+    log.loc[old, 'action'] = 'Taxon swap (save)'
+    if pd.notna(s['newID']):
+        new = saves & log['user'].eq(s['user']) & log['refID'].eq(s['newID']) & log['ts'].ge(s['ts'])
+        first = log.index[new][:1]
+        log.loc[first, 'action'] = 'Taxon swap (save)'
+log.loc[log['action'].eq('Taxon swap (save)'), 'kind'] = 'Write'
+
+# ---- Creates -----------------------------------------------------------------------------------
+# A create is saved from the create form, whose address names the park and taxon; the browser is then
+# sent to the new record's edit form (referer = the create form). Later saves of it are edits.
+create_req = log[log['action'].eq('Create a species record')][['user', 'ts', 'day', 'referer', 'refUnit', 'refTaxon']]
+cr_redirects = log[log['action'].eq('Redirect to the new record') & log['refUnit'].notna()][['user', 'ts', 'referer', 'stemID']]
+creates = create_req.reset_index().merge(cr_redirects.rename(columns={'ts': 'tsNew', 'stemID': 'newID'}),
+                                         on=['user', 'referer'], how='left')
+creates = creates[(creates['tsNew'] - creates['ts']).abs().le(pd.Timedelta(seconds=10)) | creates['tsNew'].isna()]
+creates = (creates.assign(gap=(creates['tsNew'] - creates['ts']).abs())
+                  .sort_values('gap').drop_duplicates('index').drop(columns=['gap', 'tsNew'])
+                  .set_index('index').sort_values('ts'))
+
+# ---- Parks -------------------------------------------------------------------------------------
+# Park species record IDs are matched to the species list pulled for the main report (December 2026).
+# A record swapped away no longer exists there, so it takes the park of the record that replaced it.
+species_list = pd.read_csv('data/2026_NPSpecies_Usage_Statistics/3_analysisready/species_list.csv',
+                           usecols=['speciesID', 'unitCode', 'taxonCode'], dtype=str)
+park_of = dict(zip(species_list['speciesID'], species_list['unitCode']))
+for _, s in swaps.dropna(subset=['newID']).iterrows():
+    if s['oldID'] not in park_of and s['newID'] in park_of:
+        park_of[s['oldID']] = park_of[s['newID']]
+for _, c in creates.dropna(subset=['newID']).iterrows():
+    _hide = park_of.setdefault(c['newID'], c['refUnit'].upper())
+
+log['park'] = log['refID'].fillna(log['stemID']).map(park_of)
+log.loc[log['refUnit'].notna() & log['park'].isna(), 'park'] = log['refUnit'].str.upper()
+
+# ---- Record-level events: one row per action, user, record and day -----------------------------
+ev_creates = creates.assign(action='Create a species record', recordID=creates['newID'].fillna(
+    creates['refUnit'].str.upper() + ':' + creates['refTaxon']), park=creates['refUnit'].str.upper())
+ev_swaps = swaps.assign(action='Taxon swap', recordID=swaps['oldID'], park=swaps['oldID'].map(park_of))
+ev_other = log[log['action'].isin(['Edit a species record', 'Delete a species record'])]
+events = pd.concat([ev_creates[['action', 'user', 'day', 'recordID', 'park']],
+                    ev_swaps[['action', 'user', 'day', 'recordID', 'park']],
+                    ev_other[['action', 'user', 'day', 'recordID', 'park']]], ignore_index=True)
+events = events.drop_duplicates(['action', 'user', 'day', 'recordID'])
+
+# Edit forms opened without being saved: record-days with an edit-form open and no write to that record
+opened = log[log['action'].eq('Open the edit form')][['user', 'day', 'stemID', 'park']].rename(columns={'stemID': 'recordID'})
+opened = opened.drop_duplicates(['user', 'day', 'recordID'])
+written = events[['user', 'day', 'recordID']].assign(w=True)
+opened = opened.merge(written.drop_duplicates(), on=['user', 'day', 'recordID'], how='left')
+opened_only = opened[opened['w'].isna()].drop(columns='w')
+
+# Split edit-form opens: those followed by a change to the record (same user and day) are part of making
+# the change; the rest are looking.
+OPEN_LOOK, OPEN_CHANGE = 'Open the edit form (without making changes)', 'Open the edit form, then change the record'
+is_open = log['action'].eq('Open the edit form')
+led_to_change = pd.MultiIndex.from_frame(log[['user', 'day', 'stemID']]).isin(
+    pd.MultiIndex.from_frame(written[['user', 'day', 'recordID']]))
+log.loc[is_open & ~led_to_change, 'action'] = OPEN_LOOK
+log.loc[is_open & led_to_change, ['kind', 'action']] = 'Background', OPEN_CHANGE
+
+# ---- Periods covered by the log, and gaps in it (Eastern time) ---------------------------------
+# Charts show one bar per day for periods of up to DAILY_MAX days, per week (Monday start) up to WEEKLY_MAX
+# days, and per month beyond, so each period has roughly 30-60 bars. A log long enough for monthly bars is
+# one period: gaps of GAP_MIN_DAYS or more missing days are marked on the charts and named in captions.
+# A shorter log is split into periods at gaps of more than a week, shown as separate chart panels.
+DAILY_MAX, WEEKLY_MAX, GAP_MIN_DAYS = 45, 366, 7
+
+def long_date(d):
+    return f'{d:%B} {d.day}, {d.year}'
+
+def date_span(a, b, sep=' to '):
+    if a.year != b.year:
+        return f'{long_date(a)}{sep}{long_date(b)}'
+    if sep == '–' and a.month == b.month:
+        return f'{a:%B} {a.day}–{b.day}, {b.year}'
+    return f'{a:%B} {a.day}{sep}{long_date(b)}'
+
+log_days = pd.Series(sorted(log['day'].unique()))
+missing = log_days.diff().dt.days.sub(1)          # missing days before each logged day
+if (log_days.iloc[-1] - log_days.iloc[0]).days + 1 > WEEKLY_MAX:
+    PERIODS = [(log_days.iloc[0], log_days.iloc[-1])]
+    GAPS = [(log_days[i - 1] + pd.Timedelta(days=1), log_days[i] - pd.Timedelta(days=1))
+            for i in missing.index[missing.ge(GAP_MIN_DAYS)]]
+else:
+    PERIODS = [(g.min(), g.max()) for _, g in log_days.groupby(log_days.diff().gt(pd.Timedelta(days=7)).cumsum())]
+    GAPS = []
+PERIOD_TEXT = ', and '.join(date_span(a, b) for a, b in PERIODS)   # e.g. 'March 2, 2022 to December 3, 2026'
+GAP_TEXT = ('no logs for ' + '; '.join(date_span(a, b, '–') for a, b in GAPS)) if GAPS else ''
+CAPTION_SPAN = PERIOD_TEXT + (f' ({GAP_TEXT})' if GAPS else '')      # for table captions
+
+# ---- Tables: shared styling for all reports (utils/report_tables.py; see CLAUDE.md) -------------
+from utils.report_tables import show_table, style_table, style_grouped_table, MAX_ROWS
+
+# ---- Shared chart look (as in the main NPSpecies report) ---------------------------------------
+import matplotlib.pyplot as plt
+
+INK, INK_2, GRID, AXIS = '#191919', '#666666', '#e5e5e5', '#cccccc'
+SERIES = ['#257de0', '#f47230', '#00b894', '#f2a600']   # categorical slots 1-4, always in this order
+
+def tidy_axes(ax, title):
+    ax.set_title(title, loc='left', color=INK, fontsize=13)
+    ax.tick_params(colors=INK_2, length=0)
+    ax.grid(axis='y', color=GRID, linewidth=1, zorder=0)
+    for side in ['top', 'right', 'left']:
+        ax.spines[side].set_visible(False)
+    ax.spines['bottom'].set_color(AXIS)
+
+# ---- Time-series chart helpers, shared by the charts below --------------------------------------
+def resolution(days):
+    return 'day' if len(days) <= DAILY_MAX else 'week' if len(days) <= WEEKLY_MAX else 'month'
+
+def bin_start(days, res):
+    """The first day of the bar each day falls in."""
+    d = pd.DatetimeIndex(days)
+    if res == 'day':
+        return d
+    if res == 'week':
+        return d - pd.to_timedelta(d.dayofweek, unit='D')
+    return d.to_period('M').to_timestamp()
+
+def bin_layout(days, res):
+    """Bars for a period: their first days, their ends, their centres, and their width in days."""
+    starts = pd.DatetimeIndex(sorted(set(bin_start(days, res))))
+    step = {'day': pd.Timedelta(days=1), 'week': pd.Timedelta(days=7), 'month': pd.offsets.MonthBegin(1)}[res]
+    ends = starts + step
+    x = starts if res == 'day' else starts + (ends - starts) / 2
+    return starts, ends, x, {'day': 0.8, 'week': 6, 'month': 26}[res]
+
+def bin_counts(daily, days, res):
+    """Sum a frame of daily counts (indexed by day) into the period's bars."""
+    counts = daily.reindex(days, fill_value=0)
+    return counts.groupby(bin_start(counts.index, res)).sum()
+
+def tick_labels(starts, res, max_ticks):
+    """At most max_ticks labels; the year is shown on the first label and wherever it changes."""
+    if res == 'day':      # whole weeks apart
+        step = 7 * max(1, -(-len(starts) // (7 * max_ticks)))
+    elif res == 'week':
+        step = max(1, -(-len(starts) // max_ticks))
+    else:                 # 1, 3, 6 or 12 months apart, on Jan/Apr/Jul/Oct etc.
+        step = next((s for s in (1, 3, 6, 12) if len(starts) / s <= max_ticks), 24)
+    picks = ([j for j, d in enumerate(starts) if (d.month - 1) % step == 0] if res == 'month'
+             else list(range(0, len(starts), step)))
+    labels, last_year = [], None
+    for j in picks:
+        d = starts[j]
+        text = f'{d:%b}' if res == 'month' else f'{d:%b} {d.day}'
+        labels.append(text + (f'\n{d.year}' if d.year != last_year else ''))
+        last_year = d.year
+    return picks, labels
+
+def finish_time_axis(ax, days, res, starts, x, width, max_ticks, ticks=True):
+    """Weekend shading (daily bars), ticks under the bars, and limits."""
+    if res == 'day':
+        for d in days[days.dayofweek >= 5]:
+            _hide = ax.axvspan(d - pd.Timedelta(hours=12), d + pd.Timedelta(hours=12), color='#f4f4f4', zorder=0, linewidth=0)
+    picks, labels = tick_labels(starts, res, max_ticks)
+    _hide = ax.set_xticks(x[picks], labels if ticks else [], fontsize=8)
+    pad = pd.Timedelta(days=width * 0.75)
+    _hide = ax.set_xlim(x[0] - pad, x[-1] + pad)
+
+def mark_gaps(ax, res, starts, ends, x, width, totals, label_at=None):
+    """Mark the significant gaps (GAPS): hatch the bars they fall in (bar heights `totals`), which are
+    partial, and label them above the bar (or above `label_at`, e.g. a line drawn over the bars)."""
+    tops = totals if label_at is None else np.maximum(np.asarray(totals), np.asarray(label_at))
+    for a, b in GAPS:
+        hit = [j for j in range(len(starts)) if starts[j] <= b and ends[j] > a]
+        for j in hit:
+            _hide = ax.bar(x[j], max(totals[j], 0), width=width, fill=False, hatch='////', edgecolor='white',
+                           linewidth=0, zorder=3)
+        if hit:
+            j = max(hit, key=lambda k: tops[k])
+            _hide = ax.annotate('Gap in\nthe logs', xy=(x[j], tops[j]), xytext=(0, 4), textcoords='offset points',
+                                ha='center', va='bottom', fontsize=7, color=INK_2, linespacing=0.9, zorder=5,
+                                bbox=dict(facecolor='white', edgecolor='none', pad=0.5))
+
+def gap_note(resolutions):
+    """Footnote text for the gaps, naming the kind of bar they fall in."""
+    if not GAPS:
+        return ''
+    bars = ' or '.join(sorted({f'{r}s' for r in resolutions}))
+    return f'There are {GAP_TEXT}; the {bars} they fall in are partial and hatched.'
+
+# ---- Looking, and power users ------------------------------------------------------------------
+# Power users: logins that made any change to a species record (create, edit, swap or delete) and are in
+# the top POWER_SHARE of logins by number of requests. Anonymous requests (no login) are kept separate.
+LOOK_ACTIONS = ['Run a search', 'View a species profile', 'View a report', 'Download search results']
+POWER_SHARE = 0.01
+requests_by_login = log['user'].value_counts()
+top_logins = set(requests_by_login.index[:int(np.ceil(POWER_SHARE * len(requests_by_login)))])
+power_users = sorted(set(events['user']) & top_logins)
+looks = log.loc[log['action'].isin(LOOK_ACTIONS), ['day', 'user', 'action']].copy()
+looks['who'] = np.where(looks['user'].isna(), 'anonymous',
+                        np.where(looks['user'].isin(power_users), 'power', 'other'))
+```
+
+```{python}
+#| label: data-analysis-checks
+#| include: false
+
+# Checks on the classification (not shown in the report)
+saved = log['stem'].str.contains(r'(?i)/Species/Save$') & log['status'].eq(200)
+print('successful saves:', saved.sum(), '| as create/edit/swap:',
+      log.loc[saved, 'action'].isin(['Create a species record', 'Edit a species record', 'Taxon swap (save)']).sum())
+print('requests labelled Other:', log['action'].eq('Other').sum())
+print('swaps:', len(swaps), '| paired with a new record:', swaps['newID'].notna().sum())
+print('creates:', len(creates), '| with a new record ID:', creates['newID'].notna().sum())
+print('write events with no park:', events['park'].isna().sum(), 'of', len(events))
+print('periods:', PERIOD_TEXT, '| gaps:', GAP_TEXT or 'none')
+print(f'power users ({len(power_users)} of {len(top_logins)} top logins and {events["user"].nunique()} changers):',
+      ', '.join(user_name(pd.Series(power_users))))
+print('looking requests by who:', looks['who'].value_counts().to_dict())
+
+# Against the Species table pulled for the main report (December 2026): records created in the log
+# should carry the same created date and user.
+species = pd.read_csv('data/2026_NPSpecies_Usage_Statistics/3_analysisready/species.csv',
+                      usecols=['speciesID', 'createdDate', 'createdBy', 'lastModifiedDate', 'lastModifiedBy'], dtype=str)
+species['createdDate'] = pd.to_datetime(species['createdDate'], format='ISO8601', errors='coerce')
+species['lastModifiedDate'] = pd.to_datetime(species['lastModifiedDate'], format='ISO8601', errors='coerce')
+login = lambda s: s.str.lower().str.replace('@nps.gov', '', regex=False)
+c = creates.dropna(subset=['newID']).merge(species, left_on='newID', right_on='speciesID', how='left')
+print('created IDs found in Species:', c['speciesID'].notna().sum(), 'of', len(c),
+      '| same day:', (c['createdDate'].dt.normalize() == c['ts'].dt.tz_convert('America/New_York').dt.tz_localize(None).dt.normalize()).sum(),
+      '| same user:', (login(c['createdBy']) == c['user'].str.lower()).sum())
+n = swaps.dropna(subset=['newID']).merge(species, left_on='newID', right_on='speciesID', how='left')
+# a swapped record keeps the old record's created stamp; the swap shows as its latest edit
+print('swap new IDs found in Species:', n['speciesID'].notna().sum(), 'of', len(n),
+      '| last edited on the swap day:', (n['lastModifiedDate'].dt.normalize() == n['day']).sum(),
+      '| by the swapper:', (login(n['lastModifiedBy']) == n['user'].str.lower()).sum())
+# Edits: records whose latest edit is on a day in the log should match an edit, swap or create event that day
+lm = species[species['lastModifiedDate'].dt.normalize().isin(log_days)]
+e = pd.concat([events, swaps.dropna(subset=['newID']).assign(recordID=swaps['newID'])[['recordID', 'day', 'user']]])
+lm = lm.merge(e[['recordID', 'day', 'user']], left_on='speciesID', right_on='recordID', how='left')
+lm['match'] = lm['lastModifiedDate'].dt.normalize().eq(lm['day']) & login(lm['lastModifiedBy']).eq(lm['user'].str.lower())
+print('records last edited on a day in the log:', lm['speciesID'].nunique(),
+      '| with a matching log event:', lm.loc[lm['match'], 'speciesID'].nunique())
+```
+
+## What are people doing in NPSpecies?
+
+Each row of the access log is one request from a browser, and most say little about what the user was doing. Two fields hold the clues: the page or call requested (`csUriStem`) and the page it was sent from (`cs(referer)`). For example, a save sent from a record's edit form is an edit, and a save sent from the create form is a new record. Each request was labelled with one action using rules like these. Changes are counted as **record-days**: one record changed by one user on one day, however many times they saved it.
+
+The log covers March 2, 2022 to December 3, 2026, with no logs for August 15–26, 2024. Counts here are for the whole span.
+
+**Only about one request in 30 changes anything.** Of the 755,778 requests:
+
+- **Background, 62%:** lookups and files that a browser fetches to fill in a page. This includes 92,396 requests for the report viewer's files, and the edit-form opens that led to a change.
+- **Not completed, 7%:** mostly redirects to sign in.
+- **Changes, 26,338 requests (3.5%).**
+- **Looking, the rest (27%):** 94,737 searches by 3,070 users, 36,388 species profile views by 1,860 users, 6,381 report views by 792 users and 2,865 downloads by 664 users. Another 57,986 requests opened other pages, such as the home page and the search pages.
+
+```{python}
+#| label: analysis-actions-table
+#| echo: false
+#| output: asis
+
+# Table 1: every request by the action it belongs to
+ACTION_ORDER = {
+    'Write': ['Create a species record', 'Edit a species record', 'Taxon swap', 'Delete a species record',
+              'Batch change to records', 'Create a taxon', 'Make or save a suggestion',
+              'Edit a tag group', 'Manual snapshot', 'Edit a user', 'Acknowledge a notification'],
+    'Read': [OPEN_LOOK, 'Open the create form', 'View a species profile', 'Run a search',
+             'Download search results', 'View a report', 'Open another page'],
+    'Background': [OPEN_CHANGE, 'Redirect to the new record', 'Page lookups and files',
+                   'Not completed (sign-in redirects, refusals, errors)', 'Other'],
+}
+KIND_LABEL = {'Write': 'Changes', 'Read': 'Looking', 'Background': 'Background'}
+req = log.assign(action=log['action'].replace({'Taxon swap (save)': 'Taxon swap'}))
+by_action = req.groupby('action').agg(requests=('ts', 'size'), users=('user', 'nunique'))
+ev = events.groupby('action').agg(recordDays=('recordID', 'size'), evUsers=('user', 'nunique'), parks=('park', 'nunique'))
+for open_action in [OPEN_LOOK, OPEN_CHANGE]:     # record-days of edit-form opens
+    opens = (log[log['action'].eq(open_action)].drop_duplicates(['user', 'day', 'stemID'])
+             .agg({'stemID': 'size', 'park': 'nunique'}))
+    ev.loc[open_action] = [opens['stemID'], np.nan, opens['park']]
+action_table = by_action.join(ev)
+action_table['users'] = action_table['evUsers'].fillna(action_table['users'])
+rows = [(KIND_LABEL[k], a) for k, acts in ACTION_ORDER.items() for a in acts if a in action_table.index]
+assert len(rows) == len(action_table), set(action_table.index) - {a for _, a in rows}
+action_table = action_table.loc[[a for _, a in rows], ['requests', 'recordDays', 'users', 'parks']]
+action_table['Group'] = [g for g, _ in rows]
+action_table.index.name = 'Action'
+action_table['share'] = action_table['requests'] / action_table['requests'].sum() * 100
+action_table = action_table[['Group', 'requests', 'share', 'recordDays', 'users', 'parks']]
+action_table.columns = ['Group', 'Requests', '% of requests', 'Record-days', 'Users', 'Parks']
+style_grouped_table(action_table, 'Group',
+                    f'NPSpecies requests from {CAPTION_SPAN}, by action. A record-day is one record that one user '
+                    'changed (or, for the edit form, opened) on one day, however many times they saved it. An edit-form open counts as a change when the same user changed that record the same day. '
+                    'Parks are those of the records involved, where known.',
+                    {'Requests': '{:,.0f}', '% of requests': '{:.1f}%', 'Record-days': '{:,.0f}', 'Users': '{:,.0f}',
+                     'Parks': '{:,.0f}'})
+```
+
+### How often are species records created and edited?
+
+**Users made 16,729 record-days of changes to park species records**, in 153 parks:
+
+- 9,732 edits (58%)
+- 4,388 new records (26%)
+- 1,735 taxon swaps (10%)
+- 874 deletions (5%)
+
+Ninety-three people made changes, and on another 2,270 record-days a user opened a record's edit form and left without saving.
+
+**The pace rose in 2024 and has stayed higher.** About as many people made changes each year (36 to 39), but they changed many more records from 2024 on: about 23 to 37 record-days a week in 2022 and 2023, and 78 to 107 a week since.
+
+```{python}
+#| label: analysis-changes-by-year
+#| echo: false
+#| output: asis
+
+# Record-days of changes by calendar year (Eastern time), with the rate per week of log coverage
+YEAR_COLS = {'Create a species record': 'Creates', 'Edit a species record': 'Edits',
+             'Taxon swap': 'Taxon swaps', 'Delete a species record': 'Deletes'}
+ev_year = events.assign(year=events['day'].dt.year)
+by_year = (ev_year.groupby(['year', 'action']).size().unstack(fill_value=0)
+                  .reindex(columns=list(YEAR_COLS), fill_value=0).rename(columns=YEAR_COLS))
+by_year['Total'] = by_year.sum(axis=1)
+log_span = log_days.groupby(log_days.dt.year).agg(['min', 'max'])
+weeks = ((log_span['max'] - log_span['min']).dt.days + 1) / 7
+by_year['Per week'] = by_year['Total'] / weeks
+by_year['People'] = ev_year.groupby('year')['user'].nunique()
+by_year['Parks'] = ev_year.groupby('year')['park'].nunique()
+labels = {}
+for y, (a, b) in log_span.iterrows():      # name partial years by the log's first and last days
+    part = ([f'from {a:%B} {a.day}'] if a > pd.Timestamp(y, 1, 7) else []) + \
+           ([f'to {b:%B} {b.day}'] if b < pd.Timestamp(y, 12, 25) else [])
+    labels[y] = f'{y} ({", ".join(part)})' if part else str(y)
+by_year.index = by_year.index.map(labels)
+all_weeks = ((log_days.iloc[-1] - log_days.iloc[0]).days + 1) / 7
+by_year.loc['All years'] = (list(by_year[list(YEAR_COLS.values()) + ['Total']].sum()) + [len(events) / all_weeks,
+                            events['user'].nunique(), events['park'].nunique()])
+by_year.index.name = 'Year'
+style_table(by_year,
+            f'Record-days of changes to park species records by year, {CAPTION_SPAN}. Per week is the year\'s total '
+            'over the weeks from its first to its last day in the log. People and parks are counted once per year.',
+            {c: '{:,.0f}' for c in by_year.columns},
+            bold_row='All years')
+```
+
+Changes come in bursts. Records changed on 841 of the 1,674 days in the log. In a typical month there are about 180 record-days of changes, but the busiest month, February 2024, had 1,259, led by new records at Tule Springs Fossil Beds and new records and edits at Chattahoochee River. The three busiest days were May 18, 2026 (417, all edits at Great Smoky Mountains, by two people), June 9, 2025 (404, mostly new records at Cane River Creole) and June 26, 2024 (358, mostly one person's edits at Great Smoky Mountains).
+
+**Edits were the most widely spread.** 9,732 record-days of edits came from 89 people in 148 parks. Three people made 40% of them:
+
+- **Rachael Sultzman:** 1,755, almost all in 2024 at Great Smoky Mountains. Sultzman made the most changes of anyone (2,032, 12% of all).
+- **Evan Raskin:** 1,099, mostly at Big South Fork, Obed and Blue Ridge Parkway, rising each year.
+- **Kimberly Weisenborn:** 1,083, across the Hawaiʻi parks, led by Hawaiʻi Volcanoes and Haleakalā.
+
+**New records came from a few people, each working on a few parks.** 70 people created 4,388 records in 111 parks:
+
+- **Evan Raskin:** 661, in every year, at Big South Fork, Obed and Blue Ridge Parkway.
+- **Timothy Shepherd:** 558, almost all in 2025, at Mississippi National River and Recreation Area and Cane River Creole.
+- **Todd Stefanic:** 450, mostly at Craters of the Moon in 2022 and 2023.
+- **Fabiane Speyrer:** 418, at Natchez Trace and Big Thicket in 2025 and 2026.
+
+**Taxon swaps peaked in 2025.** A taxon swap moves a park's species record to a different taxon, for example when a name changes. It takes about three requests: the user saves the old record, NPSpecies replaces it with a new record under the new taxon, and the new record is saved. The new record keeps the old one's created date, so in the Species table a swap looks like an edit, not a new record. 1,077 of the 1,735 swaps were in 2025. The login `jrbrehm`, which isn't in the IRMA users table, made 605 of them on five days in September 2025, across 16 parks led by Capitol Reef, Dinosaur and Canyonlands. The rest came from 25 people, led by Troy Evans (194), Kristina Callahan (185) and Alison Loar (176).
+
+**Batch changes and deletions are rarer.** 835 batch-change requests, each setting a tag or a value such as park acceptance or nativeness for a group of records at once, came from 15 users. Two logins that aren't in the IRMA users table sent 570 of them, one in 2022 and one in 2024. 38 people deleted 874 records, 592 of them in 2024.
+
+```{python}
+#| label: analysis-changes-chart
+#| echo: false
+
+# Creates, edits and taxon swaps (record-days), stacked; one panel per period in the log (see the
+# "Periods covered by the log" block in data-analysis for how bars and gaps are chosen).
+WRITE_SERIES = ['Create a species record', 'Edit a species record', 'Taxon swap']
+LABELS = {'Create a species record': 'Creates', 'Edit a species record': 'Edits', 'Taxon swap': 'Taxon swaps'}
+daily_writes = (events[events['action'].isin(WRITE_SERIES)].groupby(['day', 'action']).size()
+                .unstack(fill_value=0).reindex(columns=WRITE_SERIES, fill_value=0))
+
+spans = [pd.date_range(a, b, freq='D') for a, b in PERIODS]
+resolutions = [resolution(d) for d in spans]
+layouts = [bin_layout(d, r) for d, r in zip(spans, resolutions)]
+n_bars = sum(len(lay[0]) for lay in layouts)
+fig, axes = plt.subplots(1, len(spans), figsize=(9, 4.6), sharey=len(set(resolutions)) == 1, squeeze=False,
+                         gridspec_kw={'width_ratios': [max(len(lay[0]), 4) for lay in layouts]})   # by number of bars
+for ax, days, res, (starts, ends, x, width) in zip(axes[0], spans, resolutions, layouts):
+    counts = bin_counts(daily_writes, days, res).reindex(starts, fill_value=0)
+    bottom = np.zeros(len(counts))
+    for i, a in enumerate(WRITE_SERIES):
+        _hide = ax.bar(x, counts[a], bottom=bottom, width=width, color=SERIES[i], label=LABELS[a],
+                       edgecolor='white', linewidth=1 if len(counts) <= 60 else 0.5, zorder=2)
+        bottom += counts[a].values
+    mark_gaps(ax, res, starts, ends, x, width, bottom)
+    tidy_axes(ax, '')
+    _hide = ax.text(0, 1.0, f'Per {res}', transform=ax.transAxes, color=INK_2, fontsize=8, va='bottom')
+    # ticks sit under the bar and name its first day; about ten across the whole chart
+    finish_time_axis(ax, days, res, starts, x, width, max(2, round(10 * len(counts) / n_bars)))
+first = axes[0][0]
+_hide = first.set_title('Records created, edited and swapped to a new taxon', loc='left', color=INK, fontsize=13, pad=30)
+_hide = first.legend(loc='lower left', bbox_to_anchor=(0, 1.06), frameon=False, fontsize=8, ncol=3)
+notes = ['Record-days: one record changed by one user on one day. Days are in Eastern time.']
+if 'day' in resolutions:
+    notes.append('In daily panels, weekends are shaded.')
+if 'week' in resolutions:
+    notes.append('Weeks start on Monday.')
+if set(resolutions) & {'week', 'month'}:
+    notes.append('The first and last ' + ' or '.join(r for r in ('week', 'month') if r in resolutions)
+                 + ' of a period can be partial.')
+if len(spans) > 1:
+    notes.append('The log has a gap between the panels' + (', and their scales differ.' if len(set(resolutions)) > 1 else '.'))
+if GAPS:
+    notes.append(gap_note(resolutions))
+_hide = fig.text(0.01, 0.01, ' '.join(notes), color=INK_2, fontsize=8, wrap=True)
+fig.tight_layout(rect=(0, 0.08 if GAPS else 0.06, 1, 1))
+plt.show()
+```
+
+```{python}
+#| label: analysis-changes-users
+#| echo: false
+#| output: asis
+
+# Who made the changes: record-days by user, with the parks they worked in
+USER_COLS = {'Create a species record': 'Creates', 'Edit a species record': 'Edits',
+             'Taxon swap': 'Taxon swaps', 'Delete a species record': 'Deletes'}
+writers = events.assign(name=user_name(events['user']))
+user_table = (writers.groupby(['name', 'action']).size().unstack(fill_value=0)
+                     .reindex(columns=list(USER_COLS), fill_value=0).rename(columns=USER_COLS))
+user_table['Total'] = user_table.sum(axis=1)
+user_table['% of total'] = user_table['Total'] / user_table['Total'].sum() * 100
+user_table['Parks'] = writers.groupby('name')['park'].nunique()
+user_table = user_table.sort_values('Total', ascending=False)
+# Users with under MIN_USER_SHARE % of all changes are combined into one row
+MIN_USER_SHARE = 1
+small = user_table['% of total'] < MIN_USER_SHARE
+shown = user_table[~small].copy()
+if small.any():
+    shown.loc[f'Other users ({small.sum()}, each under {MIN_USER_SHARE}%)'] = (
+        list(user_table.loc[small, list(USER_COLS.values()) + ['Total', '% of total']].sum())
+        + [writers.loc[writers['name'].isin(user_table.index[small]), 'park'].nunique()])
+shown.loc['All users'] = list(user_table[list(USER_COLS.values()) + ['Total']].sum()) + [100.0, writers['park'].nunique()]
+shown.index.name = 'User'
+style_table(shown,
+            f'Record-days of changes to park species records by user, {CAPTION_SPAN}. Users with under '
+            f'{MIN_USER_SHARE}% of the changes are combined. Parks counts the parks whose records the user changed, where known.',
+            {c: '{:,.0f}' for c in shown.columns if c != '% of total'} | {'% of total': '{:.0f}%'},
+            bold_row='All users', max_rows=MAX_ROWS)
+```
+
+**The log agrees with the database, but misses bulk changes.** The Species table pulled for the main report (December 3, 2026) supports these labels:
+
+- 4,292 of the 4,388 records created in the log are still in that table, and 4,276 of them carry the same created date (4,284 the same user).
+- Of the 1,668 new records from swaps still in the table, 1,588 name the swapper as their latest editor.
+
+The table also shows changes the log doesn't. Of the 17,909 records whose latest edit falls on a day in the log, 11,603 (65%) match a create, edit or swap found in the log on the same day by the same user. The share is high for 2024 to 2026 (93%, 89% and 70%) but low for 2022 and 2023 (26% and 36%). The records that don't match are mostly from a few days, by a few users, and look like bulk changes. For example, one user last edited 1,036 records within 13 minutes on February 23, 2023, and another 974 records on November 30, 2022. On both days the editor sent batch changes (36 and 31 requests). Each batch change shows in the log as one request however many records it changes, and some bulk changes don't show at all: 302 records were last edited by one user in the same second on October 28, 2026, a day that user made no requests in this log. So the counts here are a minimum, especially for 2022 and 2023.
+
+### Who is looking at species information?
+
+Most use of NPSpecies is looking: running searches, viewing species profiles and reports, and downloading search results. Much of the looking comes from the same few people who make the changes. To show how much, the chart separates out **power users**: logins that made at least one change to a species record and are in the top 1% of logins by number of requests. The bars show looking by everyone else, by kind, with requests made without signing in on top. The line adds the power users back in. The lower panel counts the people looking each month, with and without the power users.
+
+**Power users do more than a third of the looking.** Of the 140,371 looking requests, the 34 power users made 50,334 (36%), other signed-in users 86,933 (62%), and requests without signing in 3,104 (2%, all report views). Power users mostly view profiles. They made 23,833 of the 36,388 profile views (65%) but only 25,020 of the 94,737 searches (26%), likely because they open a record's profile while working on it.
+
+**Looking by everyone else is steady.** Other signed-in users made 19,705 looking requests in 2023, 19,432 in 2024, 17,138 in 2025 and 16,247 in 2026 (to December 3). Most of the change in total looking comes from power users. Their looking nearly tripled from 5,526 requests in 2023 to 15,816 in 2024, the year changes rose.
+
+**About 1,100 to 1,300 people look each year.** In a typical month about 175 signed-in people looked, about 160 of them not power users. Looking is busiest from May to July and quietest in December and January. The most people looked in July 2024 (246). The fewest looked in October 2025 (28), which coincides with the federal government shutdown of October 1 to November 12, 2025.
+
+```{python}
+#| label: analysis-looking-chart
+#| echo: false
+
+# Looking requests per bar: signed-in users other than power users, by kind (stacked), with anonymous
+# requests on top; the line is all looking requests, power users included. Lower panel: distinct logins
+# looking per bar, with and without power users.
+from matplotlib.ticker import FuncFormatter
+LOOK_LABELS = {'Run a search': 'Searches', 'View a species profile': 'Profile views',
+               'View a report': 'Report views', 'Download search results': 'Downloads'}
+ANON_COLOR = '#b3b3b3'
+daily_other = (looks[looks['who'].eq('other')].groupby(['day', 'action']).size().unstack(fill_value=0)
+               .reindex(columns=LOOK_ACTIONS, fill_value=0))
+daily_anon = looks[looks['who'].eq('anonymous')].groupby('day').size().to_frame('anonymous')
+daily_all = looks.groupby('day').size().to_frame('all')
+
+spans = [pd.date_range(a, b, freq='D') for a, b in PERIODS]
+resolutions = [resolution(d) for d in spans]
+layouts = [bin_layout(d, r) for d, r in zip(spans, resolutions)]
+n_bars = sum(len(lay[0]) for lay in layouts)
+fig, axes = plt.subplots(2, len(spans), figsize=(9, 6.6), sharex='col', sharey='row' if len(set(resolutions)) == 1 else False,
+                         squeeze=False, gridspec_kw={'width_ratios': [max(len(lay[0]), 4) for lay in layouts],
+                                                     'height_ratios': [2.3, 1]})
+thousands = FuncFormatter(lambda v, _: f'{v:,.0f}')
+for p, (days, res, (starts, ends, x, width)) in enumerate(zip(spans, resolutions, layouts)):
+    top, low = axes[0][p], axes[1][p]
+    other = bin_counts(daily_other, days, res).reindex(starts, fill_value=0)
+    anon = bin_counts(daily_anon, days, res).reindex(starts, fill_value=0)['anonymous']
+    total = bin_counts(daily_all, days, res).reindex(starts, fill_value=0)['all']
+    edge = 1 if len(starts) <= 60 else 0.5
+    bottom = np.zeros(len(starts))
+    for i, a in enumerate(LOOK_ACTIONS):
+        _hide = top.bar(x, other[a], bottom=bottom, width=width, color=SERIES[i], label=LOOK_LABELS[a],
+                        edgecolor='white', linewidth=edge, zorder=2)
+        bottom += other[a].values
+    _hide = top.bar(x, anon, bottom=bottom, width=width, color=ANON_COLOR, label='Without signing in',
+                    edgecolor='white', linewidth=edge, zorder=2)
+    bottom += anon.values
+    _hide = top.plot(x, total, color=INK, linewidth=1.3, marker='o', markersize=2.5 if len(starts) <= 60 else 0,
+                     label='All looking, including power users', zorder=4)
+    mark_gaps(top, res, starts, ends, x, width, bottom, label_at=total.values)
+    tidy_axes(top, '')
+    top.yaxis.set_major_formatter(thousands)
+    _hide = top.text(0, 1.0, f'Looking requests per {res}', transform=top.transAxes, color=INK_2, fontsize=8, va='bottom')
+    max_ticks = max(2, round(10 * len(starts) / n_bars))
+    finish_time_axis(top, days, res, starts, x, width, max_ticks, ticks=False)
+
+    # distinct logins looking in each bar
+    bins = looks.assign(bin=bin_start(looks['day'], res))
+    signed = bins[bins['user'].notna()]
+    people_all = signed.groupby('bin')['user'].nunique().reindex(starts, fill_value=0)
+    people_other = signed[signed['who'].eq('other')].groupby('bin')['user'].nunique().reindex(starts, fill_value=0)
+    _hide = low.plot(x, people_all, color=INK, linewidth=1.3, label='All signed-in users')
+    _hide = low.plot(x, people_other, color=SERIES[0], linewidth=1.3, linestyle='--', label='Excluding power users')
+    tidy_axes(low, '')
+    low.yaxis.set_major_formatter(thousands)
+    _hide = low.set_ylim(bottom=0)
+    _hide = low.text(0, 1.0, f'People looking per {res}', transform=low.transAxes, color=INK_2, fontsize=8, va='bottom')
+    finish_time_axis(low, days, res, starts, x, width, max_ticks)
+first = axes[0][0]
+_hide = first.set_title('Looking at species information, with and without power users', loc='left', color=INK,
+                        fontsize=13, pad=44)
+handles, labels = first.get_legend_handles_labels()
+order = [labels.index(l) for l in list(LOOK_LABELS.values()) + ['Without signing in', 'All looking, including power users']]
+_hide = first.legend([handles[i] for i in order], [labels[i] for i in order], loc='lower left', bbox_to_anchor=(0, 1.06),
+                     frameon=False, fontsize=8, ncol=3)
+_hide = axes[1][0].legend(loc='upper left', frameon=False, fontsize=8, ncol=2)
+notes = [f'Power users: the {len(power_users)} logins that made a change to a species record and are in the top '
+         f'{POWER_SHARE:.0%} of logins by number of requests. Bars: looking by everyone else, by kind, with requests '
+         'made without signing in (which can\'t be counted as people) on top. Days are in Eastern time.']
+if GAPS:
+    notes.append(gap_note(resolutions))
+_hide = fig.text(0.01, 0.01, ' '.join(notes), color=INK_2, fontsize=8, wrap=True)
+fig.tight_layout(rect=(0, 0.08, 1, 1))
+plt.show()
+```
+
+**Most people look only now and then.** 3,689 of the 4,100 logins looked at least once. Half made six or fewer looking requests, and 718 looked only once. The ten heaviest lookers made 27% of all signed-in looking, and nine of them are power users. Fifteen people made 500 or more looking requests without being power users, and none of them changed a record. Another 59 people made changes but aren't power users, because each sent fewer requests than the top 1% of logins (the cut-off is 2,054 requests). The table below lists every signed-in user who looked.
+
+```{python}
+#| label: analysis-looking-users
+#| echo: false
+#| output: asis
+
+# Every signed-in user who looked at species information, with whether they are a power user
+signed_looks = looks[looks['user'].notna()]
+look_users = (signed_looks.groupby(['user', 'action']).size().unstack(fill_value=0)
+                          .reindex(columns=LOOK_ACTIONS, fill_value=0).rename(columns=LOOK_LABELS))
+look_users.insert(0, 'Looking requests', look_users.sum(axis=1))
+look_users.insert(0, 'Power user', np.where(look_users.index.isin(power_users), 'Yes', ''))
+look_users['Record-days of changes'] = events.groupby('user').size().reindex(look_users.index, fill_value=0)
+look_users['All requests'] = requests_by_login.reindex(look_users.index)
+look_users = look_users.sort_values(['Looking requests', 'All requests'], ascending=False)
+# Show names; a name shared by two logins gets its login added
+names = user_name(look_users.index.to_series())
+shared = names.duplicated(keep=False)
+names[shared] = names[shared] + ' (' + names.index[shared] + ')'
+look_users.index = pd.Index(names.values, name='User')
+n_signed = requests_by_login.size
+style_table(look_users,
+            f'Signed-in users who looked at species information, {CAPTION_SPAN}, by number of looking requests. '
+            f'{len(look_users):,} of the {n_signed:,} logins in the log looked at least once; the other '
+            f'{n_signed - len(look_users):,} ran no searches, viewed no profiles or reports and downloaded nothing. Power users are the '
+            f'{len(power_users)} logins that made a change and are in the top {POWER_SHARE:.0%} of logins by number '
+            'of requests. Record-days of changes count creates, edits, taxon swaps and deletions.',
+            {c: '{:,.0f}' for c in look_users.columns if c != 'Power user'},
+            max_rows=MAX_ROWS)
+```
+
+# About the Data
+
+The analysis uses one table, built from the IRMA web server's access logs. Each time a browser asks the server for something (a page, a search result, a saved edit, an image), the server writes one line to its log, one file per day. On December 4, 2026 (UTC), the requests to NPSpecies (paths starting with `/NPSpecies`) were extracted from the daily logs into two files, each delivered in a zip file:
+
+| Zip file | Daily logs | Requests | Dates (UTC) |
+|------------------------|------------------------|------------------------|------------------------|
+| `NPSpecies_part0001.zip` | 832 | 386,008 | March 2, 2022 to June 28, 2024 |
+| `NPSpecies_part0002.zip` | 848 | 369,864 | June 28, 2024 to December 3, 2026 |
+
+The two files overlap on June 28, 2024, so 1,679 days have logs. The 1,738 days from March 2, 2022 to December 3, 2026 include 64 with no requests (counted in Eastern time): August 15–26, 2024 (12 days with no logs), 38 other weekend days, nine holidays or days next to them, and five weekdays during the federal government shutdown of October and November 2025. All requests were handled by one web server, `INP2300IRMAWB01`.
+
+**Access log** (`accesslog.csv`, from both files): 755,778 requests, one per row. The files were read straight from the zips, without unzipping them. The two files had 755,872 lines of requests between them, and the 94 exact duplicates (the overlapping day) were removed. The logs have 28 fields; only the seven the analysis uses were kept. The other 21 (such as the user's IP address, the browser, bytes sent and time taken) were dropped. Rows that are the same in all seven fields were kept, because they are separate requests, for example the same lookup sent twice in one second. Field names were converted from the log's hyphenated names to camelCase (e.g. `cs-uri-stem` to `csUriStem`). Blank values (`-` in the log) are written as `NA` in the analysis-ready file.
+
+Three things to keep in mind when reading the counts:
+
+- **Times are in UTC**, as IIS writes them. The analysis counts days in Eastern time.
+- **A request isn't a page view.** Opening one page sends several requests: the page itself, then the lookups that fill it, its scripts and images. Viewing one report sends many requests for the report viewer's files (92,396 in all). Request counts measure activity, not pages or visits.
+- **Activity is uneven, and concentrated in a few people.**
+  - On a typical weekday there are about 430 requests, and on a weekend day about 65.
+  - The busiest days were May 18, 2026 (10,052), June 26, 2024 (4,872) and September 25, 2025 (4,809).
+  - The three busiest logins made 17% of all requests: 58,718, 44,282 and 28,215.
+
+| Field | Description | Notes |
+|------------------------|------------------------|------------------------|
+| `date`, `time` | When the request was received | UTC. 1,679 dates, March 2, 2022 to December 3, 2026 |
+| `csUsername` | Login of the user making the request | 4,112 values as written, and 4,100 logins once case is ignored (12 logins appear in two cases; the analysis uses lower case). Missing for 91,376 requests (12%) made without signing in, mostly report-viewer files, the home page and redirects to sign in |
+| `csMethod` | Kind of request | POST 495,268 (66%), GET 260,170, HEAD 214, OPTIONS 124, PROPFIND 2 |
+| `csUriStem` | The path requested | 39,751 distinct paths. Many include a park code or record ID (e.g. `/NPSpecies/Reports/SpeciesList/Species+Checklist/NOCA/3/false`). The most common are the report viewer's files (92,396), the home page (52,517) and the list of parks (48,211). 1,101 use lower case (`/npspecies`) |
+| `cs(referer)` | The page the request came from | 52,169 distinct pages. 96% of requests came from a page on `irma.nps.gov`. Missing for 13,899 requests |
+| `scStatus` | HTTP status returned | 701,884 succeeded (200, 93%). 47,452 redirects (302), 3,863 refused (403, almost all without signing in), 981 server errors (500), 847 permanent redirects (301), 327 not found (404), 286 with status 0 (the user's browser disconnected first), 90 bad requests (400), 26 unauthorized (401) and 22 unavailable (503) |
+
+**Field names.** The camelCase conversion left the parentheses in `cs(referer)` and lower-cased its name.
+
+**Other data used.** Three tables from other analyses fill in what the log doesn't say:
+
+- **Species list** (`data/2026_NPSpecies_Usage_Statistics/3_analysisready/species_list.csv`): gives the park of each species record named in the log.
+- **Species table** (`species.csv`, same folder): its created and last-edited stamps are used to check the labels. Both tables were pulled for the main NPSpecies report on December 3, 2026.
+- **IRMA users table** (`data/2026_Evidence_Usage_Statistics/3_analysisready/users.csv`): turns logins into names. Logins not in it are shown as written.
+
+**How requests were labelled.** Each request was given one action by an ordered list of rules on the path requested, the page it came from and the request method:
+
+- **Saves:** a save sent from the create form is a new record, and one sent from a record's edit form is an edit.
+- **Taxon swaps:** each swap was paired with the new record it made, using the redirect to that record's edit form. The saves around the swap were counted as part of it.
+- **Creates:** each create was paired with its new record in the same way.
+- **Unsuccessful requests:** anything that didn't succeed (status other than 200) was set aside.
+- **Record-days:** changes were then counted as record-days, one record changed by one user on one Eastern-time day.
+- **Edit-form opens:** opening a record's edit form counts as part of a change when the same user changed that record the same day, and as looking otherwise.
+- **Periods and chart bars:**
+  - A log spanning more than a year is charted as one period by month. Gaps of a week or more with no logs (here, August 15–26, 2024) are hatched and labelled on the charts and named in the captions.
+  - A shorter log is split into periods at gaps of more than a week, and each period is charted by day (up to 45 days) or by week (up to a year), so each period has roughly 30 to 60 bars.
+- **Power users:** logins that made at least one change to a species record and are in the top 1% of logins by number of requests. The looking chart shows looking (searches, profile views, report views and downloads) with and without them.
+
+Every request in the log matches a rule except five, labelled Other: four `HEAD` requests for reports and one `POST` to `/Park/Save`. The labels were checked against the Species table: 4,276 of the 4,388 created records carry the same created date there. The checks also show that bulk and batch changes are largely missing from the log (see the previous section).

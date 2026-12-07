@@ -1,0 +1,34 @@
+.Rproj.user
+.Rhistory
+.Renviron
+.RData
+.Ruserdata
+.positai
+Data Packager_files/*
+Data Packager.quarto*
+.Rprofile
+*.Rproj
+__pycache__/*
+*/__pycache__/*
+utils/__pycache__/*
+qckit/__pycache__/*
+datacleansing/__pycache__/*
+tests/__pycache__/*
+#.Renviron #Add this into gitignore after your project is set up.
+
+
+# Data folders. This is a starting point, but all should be added to the .gitignore.
+
+data/*/0_project/results_store.json
+data/*/0_project/results_store.json.bak
+data/*/1_source/*
+data/*/2_qcready/*
+data/*/3_analysisready/*
+data/*/4_emlworking/*
+data/*/5_datapackagefiles/*
+
+# Temporary Files
+* - Copy.xlsx
+Pesticide_Use_Proposal_Data_metadata.html
+~*
+temp/*
